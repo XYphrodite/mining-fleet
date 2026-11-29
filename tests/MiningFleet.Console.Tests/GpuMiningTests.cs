@@ -347,4 +347,47 @@ public class GpuMiningTests
         Assert.False(cleared.GpuStoppedByPause);
         Assert.True(cleared.GpuMiner!.Enabled);
     }
+
+    [Fact]
+    public void Idle_ollama_keepalive_connections_do_not_pause_when_no_model_is_loaded()
+    {
+        var rule = new GpuPauseRuleDto { TcpPort = 11434, ProcessNames = ["cs2"] };
+
+        // Idle HTTP keep-alive sockets leave Established TCP connections on 11434 even after
+        // Ollama unloads every model. When /api/ps reports empty models, the port is quiet.
+        var quiet = GpuPauseRule.Evaluate(rule, portConnections: 1, runningProcesses: [], loadedModels: []);
+
+        Assert.False(quiet.Busy);
+        Assert.Contains("port 11434", quiet.Description);
+    }
+
+    [Fact]
+    public void Loaded_ollama_model_pauses_even_without_active_tcp_connections()
+    {
+        var rule = new GpuPauseRuleDto { TcpPort = 11434, ProcessNames = ["cs2"] };
+
+        var busy = GpuPauseRule.Evaluate(
+            rule,
+            portConnections: 0,
+            runningProcesses: [],
+            loadedModels: ["huihui_ai/qwen3-coder-abliterated:30b"]);
+
+        Assert.True(busy.Busy);
+        Assert.Contains("port 11434 busy", busy.Description);
+        Assert.Contains("huihui_ai/qwen3-coder-abliterated:30b", busy.Description);
+    }
+
+    [Fact]
+    public void Ollama_ps_parser_distinguishes_empty_loaded_and_non_ollama_payloads()
+    {
+        Assert.Empty(UsageProbe.ParseOllamaLoadedModels("""{"models":[]}""")!);
+
+        var loaded = UsageProbe.ParseOllamaLoadedModels("""
+            {"models":[{"name":"huihui_ai/qwen3-coder-abliterated:30b","size":19207238448}]}
+            """);
+        Assert.Equal(["huihui_ai/qwen3-coder-abliterated:30b"], loaded);
+
+        Assert.Null(UsageProbe.ParseOllamaLoadedModels("""{"status":"ok"}"""));
+        Assert.Null(UsageProbe.ParseOllamaLoadedModels("not json"));
+    }
 }

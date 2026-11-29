@@ -87,6 +87,19 @@ public sealed class GpuPauseRule
     /// <param name="runningProcesses">Which of the watched process names the caller found running.</param>
     public static (bool Busy, string Description) Evaluate(
         GpuPauseRuleDto rule, int portConnections, IReadOnlyCollection<string> runningProcesses)
+        => Evaluate(rule, portConnections, runningProcesses, loadedModels: null);
+
+    /// <summary>
+    /// Variant of <see cref="Evaluate(GpuPauseRuleDto, int, IReadOnlyCollection{string})"/> that accepts
+    /// models reported by Ollama's <c>/api/ps</c> when the watched port serves Ollama. A non-null
+    /// <paramref name="loadedModels"/> list overrides raw TCP connection counts so idle HTTP keep-alive
+    /// sockets do not keep mining paused while no model is loaded.
+    /// </summary>
+    public static (bool Busy, string Description) Evaluate(
+        GpuPauseRuleDto rule,
+        int portConnections,
+        IReadOnlyCollection<string> runningProcesses,
+        IReadOnlyCollection<string>? loadedModels)
     {
         var busy = new List<string>();
         var watched = new List<string>();
@@ -94,7 +107,15 @@ public sealed class GpuPauseRule
         if (rule.TcpPort is { } port)
         {
             watched.Add($"port {port}");
-            if (portConnections > 0) busy.Add($"port {port} busy, {portConnections} connection(s)");
+            if (loadedModels is not null)
+            {
+                if (loadedModels.Count > 0)
+                    busy.Add($"port {port} busy, {loadedModels.Count} model(s) loaded ({string.Join(", ", loadedModels)})");
+            }
+            else if (portConnections > 0)
+            {
+                busy.Add($"port {port} busy, {portConnections} connection(s)");
+            }
         }
 
         foreach (var name in rule.Processes)
