@@ -390,4 +390,22 @@ public class GpuMiningTests
         Assert.Null(UsageProbe.ParseOllamaLoadedModels("""{"status":"ok"}"""));
         Assert.Null(UsageProbe.ParseOllamaLoadedModels("not json"));
     }
+
+    [Fact]
+    public void Brief_ollama_probe_failures_retain_last_known_models_until_threshold()
+    {
+        var failures = 0;
+        IReadOnlyCollection<string> lastKnown = [];
+
+        for (var i = 1; i < UsageProbe.OllamaFailureFallbackThreshold; i++)
+        {
+            var kept = UsageProbe.ResolveOllamaFailureFallback(ref failures, lastKnown, out var cleared);
+            Assert.False(cleared);
+            Assert.Same(lastKnown, kept);
+        }
+
+        var fallenBack = UsageProbe.ResolveOllamaFailureFallback(ref failures, lastKnown, out var clearedAtThreshold);
+        Assert.True(clearedAtThreshold);
+        Assert.Null(fallenBack);
+    }
 }

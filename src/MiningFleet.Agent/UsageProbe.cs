@@ -19,16 +19,21 @@ public static class UsageProbe
 {
     public const int OllamaDefaultPort = 11434;
     private const long OllamaCacheMs = 2000;
+    public const int OllamaFailureFallbackThreshold = 5;
 
     private static readonly HttpClient OllamaHttp = new(new HttpClientHandler { UseProxy = false })
     {
-        Timeout = TimeSpan.FromMilliseconds(800),
+        Timeout = TimeSpan.FromMilliseconds(2000),
     };
 
     private static readonly object OllamaCacheGate = new();
     private static int _cachedOllamaPort;
     private static long _cachedOllamaTickMs;
     private static IReadOnlyCollection<string>? _cachedOllamaModels;
+    private static int _confirmedOllamaPort;
+    private static Uri? _lastWorkingOllamaUri;
+    private static IReadOnlyCollection<string>? _lastKnownOllamaModels;
+    private static int _consecutiveOllamaFailures;
 
     /// <summary>
     /// Whether anything the rule watches is in use. Null means the observation could not be made,
@@ -56,44 +61,109 @@ public static class UsageProbe
     internal static IReadOnlyCollection<string>? ProbeOllamaLoadedModels(int port)
     {
         var nowMs = Environment.TickCount64;
+        Uri? preferredUri;
         lock (OllamaCacheGate)
         {
             if (_cachedOllamaPort == port && nowMs - _cachedOllamaTickMs < OllamaCacheMs)
                 return _cachedOllamaModels;
+            preferredUri = _confirmedOllamaPort == port ? _lastWorkingOllamaUri : null;
         }
 
-        IReadOnlyCollection<string>? result = null;
-        foreach (var uri in OllamaPsCandidateUris(port))
+        var candidates = OllamaPsCandidateUris(port, preferredUri);
+        if (candidates.Count == 0)
+        {
+            lock (OllamaCacheGate)
+            {
+                ResetOllamaConfirmedLocked(port);
+                _cachedOllamaPort = port;
+                _cachedOllamaTickMs = Environment.TickCount64;
+                _cachedOllamaModels = null;
+            }
+            return null;
+        }
+
+        IReadOnlyCollection<string>? parsed = null;
+        Uri? succeededUri = null;
+        foreach (var uri in candidates)
         {
             try
             {
                 using var response = OllamaHttp.GetAsync(uri).GetAwaiter().GetResult();
                 if (!response.IsSuccessStatusCode) continue;
                 var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                var parsed = ParseOllamaLoadedModels(json);
-                if (parsed is not null)
+                var models = ParseOllamaLoadedModels(json);
+                if (models is not null)
                 {
-                    result = parsed;
+                    parsed = models;
+                    succeededUri = uri;
                     break;
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException)
             {
-                // Try the next bound address or fall back to raw TCP connection count.
+                // Try the next bound address.
             }
         }
 
         lock (OllamaCacheGate)
         {
+            IReadOnlyCollection<string>? effective;
+            if (parsed is not null)
+            {
+                _confirmedOllamaPort = port;
+                _lastWorkingOllamaUri = succeededUri;
+                _lastKnownOllamaModels = parsed;
+                _consecutiveOllamaFailures = 0;
+                effective = parsed;
+            }
+            else if (_confirmedOllamaPort == port)
+            {
+                // Keep the last confirmed Ollama state across brief stalls (e.g. RandomX dataset
+                // init) instead of flashing back to raw keep-alive TCP connections on a single miss.
+                effective = ResolveOllamaFailureFallback(
+                    ref _consecutiveOllamaFailures,
+                    _lastKnownOllamaModels,
+                    out var cleared);
+                if (cleared) ResetOllamaConfirmedLocked(port);
+            }
+            else
+            {
+                effective = null;
+            }
+
             _cachedOllamaPort = port;
             _cachedOllamaTickMs = Environment.TickCount64;
-            _cachedOllamaModels = result;
+            _cachedOllamaModels = effective;
+            return effective;
         }
-
-        return result;
     }
 
-    internal static IReadOnlyList<Uri> OllamaPsCandidateUris(int port)
+    public static IReadOnlyCollection<string>? ResolveOllamaFailureFallback(
+        ref int consecutiveFailures,
+        IReadOnlyCollection<string>? lastKnownModels,
+        out bool cleared)
+    {
+        consecutiveFailures++;
+        if (consecutiveFailures < OllamaFailureFallbackThreshold)
+        {
+            cleared = false;
+            return lastKnownModels;
+        }
+
+        cleared = true;
+        return null;
+    }
+
+    private static void ResetOllamaConfirmedLocked(int port)
+    {
+        if (_confirmedOllamaPort != port) return;
+        _confirmedOllamaPort = 0;
+        _lastWorkingOllamaUri = null;
+        _lastKnownOllamaModels = null;
+        _consecutiveOllamaFailures = 0;
+    }
+
+    internal static IReadOnlyList<Uri> OllamaPsCandidateUris(int port, Uri? preferredUri = null)
     {
         var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
         var hosts = new List<string>();
@@ -110,7 +180,17 @@ public static class UsageProbe
 
         // Prefer loopback when multiple listeners exist for the same port.
         hosts.Sort((a, b) => IsLoopbackHost(b).CompareTo(IsLoopbackHost(a)));
-        return hosts.Select(h => new Uri($"http://{h}:{port}/api/ps")).ToArray();
+        var uris = hosts.Select(h => new Uri($"http://{h}:{port}/api/ps")).ToList();
+        if (preferredUri is not null)
+        {
+            var idx = uris.IndexOf(preferredUri);
+            if (idx > 0)
+            {
+                uris.RemoveAt(idx);
+                uris.Insert(0, preferredUri);
+            }
+        }
+        return uris;
     }
 
     private static int IsLoopbackHost(string host) =>

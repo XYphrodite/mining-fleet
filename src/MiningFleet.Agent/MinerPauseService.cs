@@ -86,6 +86,9 @@ public sealed class MinerPauseService : BackgroundService
                 Notice = _rule.Paused ? _rule.Reason : null;
                 // Still need to evaluate light throttle when not paused, but don't overwrite notice if paused.
                 if (_rule.Paused) { await HandleLightThrottleAsync(null, ct); return; }
+                // Agent restarted while MinerStoppedByPause was true and the condition is now quiet:
+                // _rule starts unpaused, so no true->false edge fires unless we clear the leftover pause debt here.
+                if (!busy.Value.Busy && config.MinerStoppedByPause == true) await ResumeAsync(ct);
             }
             else
             {

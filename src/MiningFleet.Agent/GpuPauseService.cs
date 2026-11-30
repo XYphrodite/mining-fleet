@@ -81,6 +81,7 @@ public sealed class GpuPauseService : BackgroundService
                 else if (_throttled) await RestoreThrottleAsync(ct);
                 _miner.Notice = _rule.Paused ? _rule.Reason : _throttled ? $"GPU throttled to {ThrottledPowerLimitWatts}W (light load while {_rule.Reason})" : null;
                 if (_rule.Paused) { await HandleLightGpuThrottleAsync(null, ct); return; }
+                if (!busy.Value.Busy && config.GpuStoppedByPause == true) await ResumeAsync(ct);
                 // fall through to light throttle check when not paused
             }
             else
