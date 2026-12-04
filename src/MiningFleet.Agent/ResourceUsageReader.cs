@@ -49,6 +49,13 @@ public sealed class ResourceUsageReader : IDisposable
         "LockApp",
         "WidgetBoard",
         "RadeonSoftware",
+        "AMDRSServ",
+        "NVIDIA Overlay",
+        "NVIDIA Share",
+        "NVDisplay.Container",
+        "nvcontainer",
+        "GameBar",
+        "GameBarFTServer",
         "RuntimeBroker",
         "svchost",
         "Idle",
@@ -203,6 +210,13 @@ public sealed class ResourceUsageReader : IDisposable
             vramMbByPid[pid.Value] = vramMbByPid.GetValueOrDefault(pid.Value) + (bytes / (1024.0 * 1024.0));
         }
 
+        double adapterVramMb = 0;
+        foreach (var (_, bytes) in adapterMemSamples)
+        {
+            if (bytes > 0 && double.IsFinite(bytes))
+                adapterVramMb += bytes / (1024.0 * 1024.0);
+        }
+
         double totalGpu = 0, minerGpu = 0, otherGpu = 0;
         double sumProcVramMb = 0, minerVramMb = 0, otherVramMb = 0;
         string? topProcess = null;
@@ -215,6 +229,9 @@ public sealed class ResourceUsageReader : IDisposable
         {
             var g = gpuByPid.GetValueOrDefault(pid);
             var v = vramMbByPid.GetValueOrDefault(pid);
+            // Guard against corrupted/virtual-surface PDH process memory spikes (e.g. overlays reporting hundreds of GB).
+            if (adapterVramMb > 0 && v > adapterVramMb * 1.5)
+                v = 0;
             totalGpu += g;
             sumProcVramMb += v;
 
@@ -241,13 +258,6 @@ public sealed class ResourceUsageReader : IDisposable
                 var label = string.IsNullOrWhiteSpace(name) ? $"pid {pid}" : name;
                 topProcess = $"{label} ({g:0.#}% GPU, {v:0} MB VRAM)";
             }
-        }
-
-        double adapterVramMb = 0;
-        foreach (var (_, bytes) in adapterMemSamples)
-        {
-            if (bytes > 0 && double.IsFinite(bytes))
-                adapterVramMb += bytes / (1024.0 * 1024.0);
         }
 
         var usedVramMb = adapterVramMb > 0 ? adapterVramMb : sumProcVramMb;

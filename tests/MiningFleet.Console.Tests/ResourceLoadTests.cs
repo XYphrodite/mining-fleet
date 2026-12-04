@@ -298,4 +298,48 @@ public sealed class ResourceLoadTests
         Assert.Equal(860.0, agg.OtherVramMb);
         Assert.DoesNotContain("WUDFHost", agg.TopGpu ?? "");
     }
+
+    [Fact]
+    public void Nvidia_overlay_and_impossible_vram_spikes_are_ignored()
+    {
+        var procMemSamples = new List<(string, double)>
+        {
+            ("pid_100_luid_0x0_phys_0", 103.0 * 1024 * 1024),      // SRBMiner-MULTI
+            ("pid_200_luid_0x0_phys_0", 388487.0 * 1024 * 1024),   // NVIDIA Overlay (bogus 388 GB)
+            ("pid_201_luid_0x0_phys_0", 99999.0 * 1024 * 1024),    // Unknown driver spike > 1.5x adapter
+            ("pid_300_luid_0x0_phys_0", 6358.0 * 1024 * 1024),     // llama-server (real 6.3 GB)
+        };
+        var engineSamples = new List<(string, double)>
+        {
+            ("pid_100_luid_0x0_phys_0_eng_0_engtype_3D", 43.2),
+            ("pid_300_luid_0x0_phys_0_eng_0_engtype_3D", 42.8),
+        };
+        var adapterMem = new List<(string, double)>
+        {
+            ("luid_0x0_phys_0", 7419.0 * 1024 * 1024),
+        };
+        var names = new Dictionary<int, string>
+        {
+            [100] = "SRBMiner-MULTI",
+            [200] = "NVIDIA Overlay",
+            [201] = "WeirdDriverHost",
+            [300] = "llama-server",
+        };
+
+        var agg = ResourceUsageReader.AggregateGpuSamples(
+            engineSamples,
+            procMemSamples,
+            adapterMem,
+            names,
+            minerPids: new HashSet<int> { 100 },
+            gpuMinerRunning: true);
+
+        Assert.True(agg.Usable);
+        Assert.Equal(43.2, agg.MinerGpu);
+        Assert.Equal(42.8, agg.OtherGpu);
+        Assert.Equal(6358.0, agg.OtherVramMb);
+        Assert.Contains("llama-server", agg.TopGpu);
+        Assert.DoesNotContain("NVIDIA Overlay", agg.TopGpu ?? "");
+        Assert.DoesNotContain("WeirdDriverHost", agg.TopGpu ?? "");
+    }
 }
