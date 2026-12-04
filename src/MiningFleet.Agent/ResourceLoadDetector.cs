@@ -52,12 +52,18 @@ public sealed class ResourceLoadDetector
         if (sample.GpuUsable)
         {
             var rawGpuBusy = rawGpuOver || rawVramOver;
-            var who = string.IsNullOrWhiteSpace(sample.TopGpuProcess) ? "" : $": {sample.TopGpuProcess}";
+            var hasTop = !string.IsNullOrWhiteSpace(sample.TopGpuProcess);
             var gpuDesc = (rawGpuOver, rawVramOver) switch
             {
-                (true, true) => $"GPU+VRAM busy ({sample.OtherGpuPercent:0.#}% GPU, {sample.OtherVramMb:0} MB VRAM){who}",
-                (true, false) => $"GPU busy ({sample.OtherGpuPercent:0.#}% >= {gpuThreshold:0.#}%){who}",
-                (false, true) => $"VRAM busy ({sample.OtherVramMb:0} MB >= {vramThreshold:0} MB){who}",
+                (true, true) => hasTop
+                    ? $"GPU+VRAM busy: {sample.TopGpuProcess}"
+                    : $"GPU+VRAM busy ({sample.OtherGpuPercent:0.#}% GPU, {sample.OtherVramMb:0} MB VRAM)",
+                (true, false) => hasTop
+                    ? $"GPU busy: {sample.TopGpuProcess}"
+                    : $"GPU busy ({sample.OtherGpuPercent:0.#}% >= {gpuThreshold:0.#}%)",
+                (false, true) => hasTop
+                    ? $"VRAM busy: {sample.TopGpuProcess}"
+                    : $"VRAM busy ({sample.OtherVramMb:0} MB >= {vramThreshold:0} MB)",
                 _ => "idle",
             };
             _gpu.Update(rawGpuBusy, gpuDesc, confirmSeconds, quietSeconds, now);

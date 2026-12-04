@@ -342,4 +342,15 @@ public sealed class ResourceLoadTests
         Assert.DoesNotContain("NVIDIA Overlay", agg.TopGpu ?? "");
         Assert.DoesNotContain("WeirdDriverHost", agg.TopGpu ?? "");
     }
+
+    [Fact]
+    public void GpuBadge_compacts_long_pause_notices_to_protect_dashboard_width()
+    {
+        var longNotice = "port 11434 busy, 1 model(s) loaded (inkling-2-mini:latest); GPU+VRAM busy (36.6% GPU, 7390 MB VRAM): llama-server (36.6% GPU, 7190 MB VRAM)";
+        Assert.Equal("busy: llama-server", MiningFleet.Console.Ui.UiHelpers.CompactGpuNotice(longNotice));
+        Assert.Equal("paused: ollama", MiningFleet.Console.Ui.UiHelpers.CompactGpuNotice("port 11434 busy, 1 model(s) loaded (inkling-2-mini:latest)"));
+        Assert.Equal("paused: GTA5_Enhanc…", MiningFleet.Console.Ui.UiHelpers.CompactGpuNotice("GTA5_Enhanced is running"));
+        Assert.Equal("paused (240s)", MiningFleet.Console.Ui.UiHelpers.CompactGpuNotice("paused, 240s of quiet still needed"));
+        Assert.True(MiningFleet.Console.Ui.UiHelpers.CompactGpuNotice(longNotice).Length <= 20);
+    }
 }

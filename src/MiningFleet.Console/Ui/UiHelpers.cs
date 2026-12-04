@@ -132,13 +132,71 @@ public static class UiHelpers
         if (gpu is null) return "[grey]?[/]";
         if (!gpu.Running)
         {
-            if (gpu.Notice is { Length: > 0 } notice) return $"[grey]{Escape(notice)}[/]";
-            if (gpu.WatchdogNotice is { Length: > 0 } watchdog) return $"[yellow]{Escape(watchdog)}[/]";
+            if (gpu.Notice is { Length: > 0 } notice) return $"[grey]{Escape(CompactGpuNotice(notice))}[/]";
+            if (gpu.WatchdogNotice is { Length: > 0 } watchdog) return $"[yellow]{Escape(TruncateNotice(watchdog, 20))}[/]";
             return "[grey]-[/]";
         }
 
         if (gpu.Hashrate is not { } rate) return "[yellow]starting[/]";
         return $"[green]{Escape(Economics.FormatGpuRate(rate, gpu.HashrateUnit))}[/]";
+    }
+
+    /// <summary>
+    /// Compacts long GPU pause notices so the dashboard's GPU column never blows up and crushes
+    /// neighboring columns. Full details stay available via the agent API / logs.
+    /// </summary>
+    public static string CompactGpuNotice(string notice, int maxLength = 20)
+    {
+        var trimmed = notice.Trim();
+        if (trimmed.Length <= maxLength) return trimmed;
+
+        // If multiple reasons are combined with "; ", prefer a concrete process/load reason over generic port text.
+        var parts = trimmed.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var part in parts)
+        {
+            // e.g. "GPU+VRAM busy (...): llama-server (...)" or "VRAM busy (...): ollama (...)"
+            var colon = part.IndexOf(": ", StringComparison.Ordinal);
+            if (colon > 0 && (part.StartsWith("GPU", StringComparison.OrdinalIgnoreCase) || part.StartsWith("VRAM", StringComparison.OrdinalIgnoreCase)))
+            {
+                var proc = part[(colon + 2)..];
+                var paren = proc.IndexOf('(');
+                if (paren > 0) proc = proc[..paren].Trim();
+                if (proc.Length > 0) return TruncateNotice($"busy: {proc}", maxLength);
+            }
+        }
+
+        var first = parts.Length > 0 ? parts[0] : trimmed;
+        if (first.Contains("model(s) loaded", StringComparison.OrdinalIgnoreCase)
+            || first.StartsWith("port 11434 busy", StringComparison.OrdinalIgnoreCase))
+        {
+            return TruncateNotice("paused: ollama", maxLength);
+        }
+
+        if (first.EndsWith(" is running", StringComparison.OrdinalIgnoreCase))
+        {
+            var proc = first[..^" is running".Length].Trim();
+            if (proc.Length > 0) return TruncateNotice($"paused: {proc}", maxLength);
+        }
+
+        if (first.StartsWith("paused, ", StringComparison.OrdinalIgnoreCase)
+            && first.Contains("s of quiet", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = first["paused, ".Length..];
+            var sIdx = rest.IndexOf('s');
+            if (sIdx > 0) return TruncateNotice($"paused ({rest[..(sIdx + 1)]})", maxLength);
+        }
+
+        if (first.StartsWith("GPU+VRAM busy", StringComparison.OrdinalIgnoreCase)) return "GPU+VRAM busy";
+        if (first.StartsWith("GPU busy", StringComparison.OrdinalIgnoreCase)) return "GPU busy";
+        if (first.StartsWith("VRAM busy", StringComparison.OrdinalIgnoreCase)) return "VRAM busy";
+
+        return TruncateNotice(first, maxLength);
+    }
+
+    private static string TruncateNotice(string value, int maxLength)
+    {
+        if (maxLength <= 1 || value.Length <= maxLength) return value;
+        return value[..(maxLength - 1)].TrimEnd() + "…";
     }
 
     /// <summary>
