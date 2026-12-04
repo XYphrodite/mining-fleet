@@ -166,6 +166,7 @@ public sealed class FleetService
                     MaxCpuTemperatureC = maxTemp,
                     PauseWhile = _config.MinerPauseFor(node),
                     ThrottleWhile = _config.ThrottleWhileFor(node),
+                    LoadPause = _config.LoadPauseFor(node),
                     GpuMiner = _config.GpuMinerFor(node),
                 }, token);
             if (saved is null) return CommandResultDto.Failure("empty response");

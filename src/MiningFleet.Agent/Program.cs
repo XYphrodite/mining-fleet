@@ -51,6 +51,8 @@ builder.Services.AddSingleton<MinerCpuLimit>();
 builder.Services.AddSingleton(new ThrottleLog(basePath));
 builder.Services.AddSingleton<ThrottleService>();
 builder.Services.AddSingleton<GpuMinerService>();
+builder.Services.AddSingleton<ResourceMonitorService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ResourceMonitorService>());
 builder.Services.AddSingleton<GpuPauseService>();
 // Same instance both ways: the config endpoint calls Apply for an immediate response, the
 // background loop keeps the window alive and covers a logon that happens later.
@@ -124,7 +126,7 @@ var api = app.MapGroup("/api/v1");
 
 api.MapGet("/info", () => Info());
 
-api.MapGet("/status", async (MinerService miner, HardwareService hw, ThrottleService throttle, SessionMonitorService monitor, GpuMinerService gpu, MinerWatchdogService watchdog, LifetimeTrackerService lifetime, MinerConfigStore store, FleetConfigSyncStore fleetSync, IOptions<AgentOptions> opts, CancellationToken ct) =>
+api.MapGet("/status", async (MinerService miner, HardwareService hw, ThrottleService throttle, SessionMonitorService monitor, GpuMinerService gpu, ResourceMonitorService resources, MinerWatchdogService watchdog, LifetimeTrackerService lifetime, MinerConfigStore store, FleetConfigSyncStore fleetSync, IOptions<AgentOptions> opts, CancellationToken ct) =>
 {
     // Sensors and the two miner APIs are independent, so read them together. Both miner reads are
     // capped by their own three-second client timeout, so this stays inside the console's eight.
@@ -141,6 +143,7 @@ api.MapGet("/status", async (MinerService miner, HardwareService hw, ThrottleSer
         Lifetime = lifetime.Snapshot(),
         PricePerKwh = store.EffectivePricePerKwh(opts.Value.PricePerKwh),
         FleetConfig = fleetSync.CurrentMeta,
+        ResourceUsage = resources.Current,
     };
 });
 
@@ -150,6 +153,7 @@ api.MapPost("/miner/stop", (MinerService miner, CancellationToken ct) => miner.S
 api.MapPost("/miner/restart", (MinerService miner, CancellationToken ct) => miner.RestartAsync(ct));
 
 api.MapGet("/hardware", (HardwareService hw, CancellationToken ct) => hw.ReadAsync(ct));
+api.MapGet("/usage", (ResourceMonitorService resources) => resources.Current);
 
 api.MapGet("/config", (MinerConfigStore store) => store.Current);
 api.MapPut("/config", (MinerConfigDto patch, MinerConfigStore store, SessionMonitorService monitor) =>

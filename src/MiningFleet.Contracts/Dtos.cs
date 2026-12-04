@@ -124,6 +124,12 @@ public sealed record NodeSnapshotDto(AgentInfoDto Agent, MinerStatusDto Miner, H
     /// (and agents that have not received one yet).
     /// </summary>
     public FleetConfigMetaDto? FleetConfig { get; init; }
+
+    /// <summary>
+    /// Live per-resource load (CPU, GPU, VRAM) with the miners' own share separated out,
+    /// plus whether each resource is currently considered in use by external workloads.
+    /// </summary>
+    public ResourceUsageDto? ResourceUsage { get; init; }
 }
 
 /// <summary>
@@ -253,6 +259,13 @@ public sealed record MinerConfigDto
     /// Null means never, uniform fleet-wide.
     /// </summary>
     public GpuPauseRuleDto? ThrottleWhile { get; init; }
+
+    /// <summary>
+    /// Optional load-based auto-pause settings. Off unless Enabled is true.
+    /// CPU and GPU channels are independent: CPU load pauses only CPU mining,
+    /// while GPU/VRAM load pauses only GPU mining.
+    /// </summary>
+    public LoadPauseSettingsDto? LoadPause { get; init; }
 
     /// <summary>
     /// True when the CPU miner is stopped because <see cref="PauseWhile"/> matched, rather than
@@ -736,3 +749,82 @@ public sealed record FleetConfigPushResultDto(
     bool Accepted,
     string Status,
     FleetConfigMetaDto? Current);
+
+/// <summary>
+/// Configuration for load-based auto-pause. Off unless <see cref="Enabled"/> is true.
+/// CPU load stops only the CPU miner; GPU/VRAM load stops only the GPU miner.
+/// </summary>
+public sealed record LoadPauseSettingsDto
+{
+    public const double DefaultCpuThresholdPercent = 25.0;
+    public const double DefaultGpuThresholdIdlePercent = 15.0;
+    public const double DefaultGpuThresholdMiningPercent = 5.0;
+    public const double DefaultVramThresholdMb = 1024.0;
+    public const int DefaultConfirmSeconds = 5;
+    public const int DefaultQuietSeconds = 180;
+
+    /// <summary>Master switch. Off unless explicitly set to true.</summary>
+    public bool? Enabled { get; init; }
+
+    /// <summary>Pause CPU mining when external CPU load stays above threshold. Defaults to true when Enabled.</summary>
+    public bool? PauseCpu { get; init; }
+
+    /// <summary>Pause GPU mining when external GPU or VRAM usage stays above threshold. Defaults to true when Enabled.</summary>
+    public bool? PauseGpu { get; init; }
+
+    /// <summary>External (non-miner) CPU usage percent required to mark CPU as busy.</summary>
+    public double? CpuThresholdPercent { get; init; }
+
+    /// <summary>External GPU 3D/Compute usage percent required when the GPU miner is stopped.</summary>
+    public double? GpuThresholdIdlePercent { get; init; }
+
+    /// <summary>External GPU 3D/Compute usage percent required when the GPU miner is actively running.</summary>
+    public double? GpuThresholdMiningPercent { get; init; }
+
+    /// <summary>External (non-miner) dedicated VRAM in MB required to mark GPU as busy.</summary>
+    public double? VramThresholdMb { get; init; }
+
+    /// <summary>Consecutive seconds load must stay above threshold before pausing.</summary>
+    public int? ConfirmSeconds { get; init; }
+
+    /// <summary>Consecutive seconds load must stay below threshold before resuming.</summary>
+    public int? QuietSeconds { get; init; }
+
+    [JsonIgnore]
+    public bool IsEnabled => Enabled == true;
+
+    [JsonIgnore]
+    public bool EffectivePauseCpu => IsEnabled && PauseCpu != false;
+
+    [JsonIgnore]
+    public bool EffectivePauseGpu => IsEnabled && PauseGpu != false;
+}
+
+/// <summary>
+/// Live snapshot of CPU, GPU and VRAM load with miner usage separated from external workloads,
+/// along with the independent busy verdicts for CPU and GPU/VRAM.
+/// </summary>
+public sealed record ResourceUsageDto
+{
+    public bool CpuUsable { get; init; }
+    public double TotalCpuPercent { get; init; }
+    public double MinerCpuPercent { get; init; }
+    public double OtherCpuPercent { get; init; }
+    public bool CpuInUse { get; init; }
+    public string? CpuReason { get; init; }
+
+    public bool GpuUsable { get; init; }
+    public double TotalGpuPercent { get; init; }
+    public double MinerGpuPercent { get; init; }
+    public double OtherGpuPercent { get; init; }
+    public double TotalVramMb { get; init; }
+    public double UsedVramMb { get; init; }
+    public double MinerVramMb { get; init; }
+    public double OtherVramMb { get; init; }
+    public bool GpuInUse { get; init; }
+    public bool VramInUse { get; init; }
+    public string? TopGpuProcess { get; init; }
+    public string? GpuReason { get; init; }
+
+    public DateTimeOffset MeasuredAt { get; init; }
+}

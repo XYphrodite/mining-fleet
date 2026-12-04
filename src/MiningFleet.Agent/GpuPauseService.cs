@@ -23,18 +23,26 @@ public sealed class GpuPauseService : BackgroundService
     private readonly MinerConfigStore _config;
     private readonly GpuMinerService _miner;
     private readonly HardwareService _hardware;
+    private readonly ResourceMonitorService _resources;
     private readonly ILogger<GpuPauseService> _log;
     private readonly GpuPauseRule _rule = new();
 
     private bool _wasEnabled;
+    private bool _wasPaused;
     private bool _throttled;
     private int? _restorePowerLimitWatts;
 
-    public GpuPauseService(MinerConfigStore config, GpuMinerService miner, HardwareService hardware, ILogger<GpuPauseService> log)
+    public GpuPauseService(
+        MinerConfigStore config,
+        GpuMinerService miner,
+        HardwareService hardware,
+        ResourceMonitorService resources,
+        ILogger<GpuPauseService> log)
     {
         _config = config;
         _miner = miner;
         _hardware = hardware;
+        _resources = resources;
         _log = log;
     }
 
@@ -64,30 +72,72 @@ public sealed class GpuPauseService : BackgroundService
         var config = _config.Current;
         var rule = config.GpuMiner?.PauseWhile;
         var lightRule = config.ThrottleWhile;
+        var hasRule = rule is not null && rule.NamesACondition;
+        var loadPauseGpu = config.LoadPause?.EffectivePauseGpu == true;
 
-        // Heavy pause — cs2/dota2/deadlock: full stop
-        if (rule is null || !rule.NamesACondition)
+        // Heavy pause (explicit games/ports OR optional GPU/VRAM-only load pause): full stop.
+        if (!hasRule && !loadPauseGpu)
         {
             if (_wasEnabled || config.GpuStoppedByPause == true) await StandDownAsync(ct);
         }
         else
         {
             _wasEnabled = true;
-            var busy = UsageProbe.Observe(rule);
-            if (busy is null) { /* hold */ }
-            else if (!_rule.Update(busy.Value.Busy, busy.Value.Description, rule.QuietSeconds ?? 300, DateTimeOffset.UtcNow))
+            var now = DateTimeOffset.UtcNow;
+
+            bool ruleKnown = true;
+            bool ruleRawBusy = false;
+            if (hasRule)
             {
-                if (busy.Value.Busy) await MaybeThrottleAsync(ct);
-                else if (_throttled) await RestoreThrottleAsync(ct);
-                _miner.Notice = _rule.Paused ? _rule.Reason : _throttled ? $"GPU throttled to {ThrottledPowerLimitWatts}W (light load while {_rule.Reason})" : null;
-                if (_rule.Paused) { await HandleLightGpuThrottleAsync(null, ct); return; }
-                if (!busy.Value.Busy && config.GpuStoppedByPause == true) await ResumeAsync(ct);
-                // fall through to light throttle check when not paused
+                var busy = UsageProbe.Observe(rule!);
+                if (busy is null) ruleKnown = false;
+                else
+                {
+                    ruleRawBusy = busy.Value.Busy;
+                    _rule.Update(busy.Value.Busy, busy.Value.Description, rule!.QuietSeconds ?? 300, now);
+                }
             }
-            else
+            else if (_rule.Paused)
             {
-                if (_rule.Paused) { await PauseAsync(ct); return; }
-                else await ResumeAsync(ct);
+                _rule.Clear(now);
+            }
+
+            var gpuLoadObs = loadPauseGpu ? _resources.ObserveGpuLoadPause() : null;
+            var loadPaused = gpuLoadObs?.Busy == true;
+            var loadKnown = !loadPauseGpu || gpuLoadObs is not null;
+
+            var shouldPause = _rule.Paused || loadPaused;
+            var activeReason = CombinePauseReason(_rule.Paused ? _rule.Reason : null, loadPaused ? gpuLoadObs!.Value.Description : null);
+
+            if (shouldPause)
+            {
+                if (!_wasPaused)
+                {
+                    _wasPaused = true;
+                    await PauseAsync(activeReason ?? "paused", ct);
+                    await HandleLightGpuThrottleAsync(null, ct);
+                    return;
+                }
+
+                if (ruleRawBusy) await MaybeThrottleAsync(ct);
+                _miner.Notice = activeReason;
+                await HandleLightGpuThrottleAsync(null, ct);
+                return;
+            }
+
+            if (_throttled) await RestoreThrottleAsync(ct);
+
+            if (ruleKnown && loadKnown)
+            {
+                if (_wasPaused || config.GpuStoppedByPause == true)
+                {
+                    _wasPaused = false;
+                    await ResumeAsync(ct);
+                }
+                else
+                {
+                    _miner.Notice = null;
+                }
             }
         }
 
@@ -95,11 +145,20 @@ public sealed class GpuPauseService : BackgroundService
         await HandleLightGpuThrottleAsync(lightRule, ct);
     }
 
-    private async Task PauseAsync(CancellationToken ct)
+    private static string? CombinePauseReason(string? ruleReason, string? loadReason) =>
+        (ruleReason, loadReason) switch
+        {
+            (not null, not null) => $"{ruleReason}; {loadReason}",
+            (not null, null) => ruleReason,
+            (null, not null) => loadReason,
+            _ => null,
+        };
+
+    private async Task PauseAsync(string reason, CancellationToken ct)
     {
         if (_miner.RunningPid() is null)
         {
-            _miner.Notice = _rule.Reason;
+            _miner.Notice = reason;
             return;
         }
 
@@ -109,9 +168,9 @@ public sealed class GpuPauseService : BackgroundService
         _config.Update(new MinerConfigDto { GpuStoppedByPause = true });
 
         var result = await _miner.StopAsync(ct);
-        _miner.Notice = _rule.Reason;
+        _miner.Notice = reason;
         if (!result.Ok) _log.LogWarning("Could not pause GPU mining: {Message}", result.Message);
-        else _log.LogInformation("GPU mining paused: {Reason}", _rule.Reason);
+        else _log.LogInformation("GPU mining paused: {Reason}", reason);
     }
 
     private async Task ResumeAsync(CancellationToken ct)
@@ -244,6 +303,7 @@ public sealed class GpuPauseService : BackgroundService
     private async Task StandDownAsync(CancellationToken ct)
     {
         _wasEnabled = false;
+        _wasPaused = false;
         _rule.Clear(DateTimeOffset.UtcNow);
 
         if (_throttled)

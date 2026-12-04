@@ -60,6 +60,12 @@ public sealed class FleetConfig
     public GpuPauseConfig? ThrottleWhile { get; set; } = new() { ProcessNames = ["dontstarve_steam", "dontstarve"], QuietSeconds = 120 };
 
     /// <summary>
+    /// Optional load-based auto-pause defaults (off unless Enabled is true).
+    /// Individual nodes can override any field under <see cref="NodeConfig.LoadPause"/>.
+    /// </summary>
+    public LoadPauseConfig? LoadPause { get; set; }
+
+    /// <summary>
     /// Fleet-wide GPU mining defaults. Mostly a place to keep the pause rule and the pool login;
     /// the algorithm usually belongs on the node, because it is a property of the card.
     /// Uniform pause rule across all nodes — any node hands its card to cs2/dota2/deadlock/r5apex/Rust, GTA 5
@@ -380,6 +386,30 @@ public sealed class FleetConfig
     public GpuPauseRuleDto? ThrottleWhileFor(NodeConfig node) => PauseRuleFor(ThrottleWhile);
 
     /// <summary>
+    /// Resolves load-based auto-pause settings for a node (node fields override fleet defaults).
+    /// Returns null when neither fleet nor node configures load pause.
+    /// </summary>
+    public LoadPauseSettingsDto? LoadPauseFor(NodeConfig node)
+    {
+        var own = node.LoadPause;
+        var fleet = LoadPause;
+        if (own is null && fleet is null) return null;
+
+        return new LoadPauseSettingsDto
+        {
+            Enabled = own?.Enabled ?? fleet?.Enabled,
+            PauseCpu = own?.PauseCpu ?? fleet?.PauseCpu,
+            PauseGpu = own?.PauseGpu ?? fleet?.PauseGpu,
+            CpuThresholdPercent = own?.CpuThresholdPercent ?? fleet?.CpuThresholdPercent,
+            GpuThresholdIdlePercent = own?.GpuThresholdIdlePercent ?? fleet?.GpuThresholdIdlePercent,
+            GpuThresholdMiningPercent = own?.GpuThresholdMiningPercent ?? fleet?.GpuThresholdMiningPercent,
+            VramThresholdMb = own?.VramThresholdMb ?? fleet?.VramThresholdMb,
+            ConfirmSeconds = own?.ConfirmSeconds ?? fleet?.ConfirmSeconds,
+            QuietSeconds = own?.QuietSeconds ?? fleet?.QuietSeconds,
+        };
+    }
+
+    /// <summary>
     /// What a node's graphics card should mine: the fleet's answer with that node's exceptions
     /// laid over it, resolved here for the same reason <see cref="ThrottleFor"/> is.
     ///
@@ -675,6 +705,9 @@ public sealed class NodeConfig
     /// </summary>
     public ThrottleConfig? Throttle { get; set; }
 
+    /// <summary>Per-node overrides for load-based auto-pause (CPU/GPU/VRAM).</summary>
+    public LoadPauseConfig? LoadPause { get; set; }
+
     /// <summary>
     /// Physical cores this machine holds back from the miner for the person using it.
     ///
@@ -761,4 +794,21 @@ public sealed class PoolConfig
     public string Wallet { get; set; } = "";
 
     public string? Password { get; set; }
+}
+
+/// <summary>
+/// Config section for load-based auto-pause (fleet-wide or per-node).
+/// Off unless <see cref="Enabled"/> is true.
+/// </summary>
+public sealed class LoadPauseConfig
+{
+    public bool? Enabled { get; set; }
+    public bool? PauseCpu { get; set; }
+    public bool? PauseGpu { get; set; }
+    public double? CpuThresholdPercent { get; set; }
+    public double? GpuThresholdIdlePercent { get; set; }
+    public double? GpuThresholdMiningPercent { get; set; }
+    public double? VramThresholdMb { get; set; }
+    public int? ConfirmSeconds { get; set; }
+    public int? QuietSeconds { get; set; }
 }

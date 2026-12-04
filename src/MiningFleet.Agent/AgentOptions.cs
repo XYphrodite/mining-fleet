@@ -133,6 +133,7 @@ public sealed class MinerConfigStore
                 MinerStoppedByThrottle = patch.MinerStoppedByThrottle ?? _current.MinerStoppedByThrottle,
                 PauseWhile = MergePauseRule(_current.PauseWhile, patch.PauseWhile),
                 ThrottleWhile = MergePauseRule(_current.ThrottleWhile, patch.ThrottleWhile),
+                LoadPause = MergeLoadPause(_current.LoadPause, patch.LoadPause),
                 MinerStoppedByPause = patch.MinerStoppedByPause ?? _current.MinerStoppedByPause,
                 GpuMiner = MergeGpuMiner(_current.GpuMiner, patch.GpuMiner),
                 GpuStoppedByPause = patch.GpuStoppedByPause ?? _current.GpuStoppedByPause,
@@ -260,6 +261,25 @@ public sealed class MinerConfigStore
     /// find in any config. A patch naming no condition at all still leaves the rule alone, which
     /// is what a pool-settings push sends.
     /// </summary>
+    private static LoadPauseSettingsDto? MergeLoadPause(LoadPauseSettingsDto? current, LoadPauseSettingsDto? patch)
+    {
+        if (patch is null) return current;
+        if (current is null) return patch;
+
+        return new LoadPauseSettingsDto
+        {
+            Enabled = patch.Enabled ?? current.Enabled,
+            PauseCpu = patch.PauseCpu ?? current.PauseCpu,
+            PauseGpu = patch.PauseGpu ?? current.PauseGpu,
+            CpuThresholdPercent = patch.CpuThresholdPercent ?? current.CpuThresholdPercent,
+            GpuThresholdIdlePercent = patch.GpuThresholdIdlePercent ?? current.GpuThresholdIdlePercent,
+            GpuThresholdMiningPercent = patch.GpuThresholdMiningPercent ?? current.GpuThresholdMiningPercent,
+            VramThresholdMb = patch.VramThresholdMb ?? current.VramThresholdMb,
+            ConfirmSeconds = patch.ConfirmSeconds ?? current.ConfirmSeconds,
+            QuietSeconds = patch.QuietSeconds ?? current.QuietSeconds,
+        };
+    }
+
     private static GpuPauseRuleDto? MergePauseRule(GpuPauseRuleDto? current, GpuPauseRuleDto? patch)
     {
         if (patch is null) return current;
