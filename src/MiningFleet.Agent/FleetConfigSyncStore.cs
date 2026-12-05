@@ -17,21 +17,25 @@ public sealed class FleetConfigSyncStore
         PropertyNameCaseInsensitive = true,
     };
 
+    private readonly string _fileName;
     private readonly string _agentFleetPath;
     private readonly string _statePath;
     private readonly Func<IReadOnlyList<string>> _localPathsProvider;
-    private readonly ILogger<FleetConfigSyncStore>? _log;
+    private readonly ILogger? _log;
     private readonly object _gate = new();
     private SyncState _state;
 
     public FleetConfigSyncStore(
         string basePath,
         Func<IReadOnlyList<string>>? localPathsProvider = null,
-        ILogger<FleetConfigSyncStore>? log = null)
+        ILogger? log = null,
+        string fileName = FleetConfigSync.FleetConfigFileName,
+        string metadataFileName = FleetConfigSync.SyncMetadataFileName)
     {
-        _agentFleetPath = Path.Combine(basePath, FleetConfigSync.FleetConfigFileName);
-        _statePath = Path.Combine(basePath, FleetConfigSync.SyncMetadataFileName);
-        _localPathsProvider = localPathsProvider ?? DiscoverLocalConsoleFleetPaths;
+        _fileName = fileName;
+        _agentFleetPath = Path.Combine(basePath, fileName);
+        _statePath = Path.Combine(basePath, metadataFileName);
+        _localPathsProvider = localPathsProvider ?? (() => DiscoverLocalConsoleFilePaths(fileName));
         _log = log;
         _state = LoadState();
 
@@ -119,7 +123,8 @@ public sealed class FleetConfigSyncStore
 
             WriteToAllTargetsLocked(incoming.Json, candidate);
             _log?.LogInformation(
-                "Applied newer fleet.json from {Origin} (updatedAt={UpdatedAt}, sha256={ShaPrefix})",
+                "Applied newer {FileName} from {Origin} (updatedAt={UpdatedAt}, sha256={ShaPrefix})",
+                _fileName,
                 origin ?? "peer",
                 candidate.UpdatedAtUtc.ToString("O"),
                 sha[..Math.Min(12, sha.Length)]);
@@ -195,7 +200,8 @@ public sealed class FleetConfigSyncStore
                 OriginHost = best.Meta.OriginHost,
             };
             _log?.LogInformation(
-                "Picked up newer local fleet.json from {Path} (updatedAt={UpdatedAt}, sha256={ShaPrefix})",
+                "Picked up newer local {FileName} from {Path} (updatedAt={UpdatedAt}, sha256={ShaPrefix})",
+                _fileName,
                 best.SourcePath,
                 best.Meta.UpdatedAtUtc.ToString("O"),
                 best.Meta.Sha256[..Math.Min(12, best.Meta.Sha256.Length)]);
@@ -258,7 +264,7 @@ public sealed class FleetConfigSyncStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _log?.LogWarning(ex, "Could not write synced fleet.json to {Path}.", path);
+            _log?.LogWarning(ex, "Could not write synced {FileName} to {Path}.", _fileName, path);
         }
     }
 
@@ -318,26 +324,44 @@ public sealed class FleetConfigSyncStore
     /// pick up manual edits and update local console <c>fleet.json</c> files even when the console
     /// UI is closed.
     /// </summary>
-    public static IReadOnlyList<string> DiscoverLocalConsoleFleetPaths()
+    public static IReadOnlyList<string> DiscoverLocalConsoleFleetPaths() =>
+        DiscoverLocalConsoleFilePaths(FleetConfigSync.FleetConfigFileName);
+
+    public static IReadOnlyList<string> DiscoverLocalConsoleFilePaths(string fileName)
     {
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void AddIfInstalled(string fleetPath, string exeName, string legacyExeName)
+        void AddIfInstalled(string targetPath, string exeName, string legacyExeName)
         {
-            var dir = Path.GetDirectoryName(fleetPath);
+            var dir = Path.GetDirectoryName(targetPath);
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
 
-            var hasFleet = File.Exists(fleetPath);
+            var hasTarget = File.Exists(targetPath);
             var hasExe = File.Exists(Path.Combine(dir, exeName)) || File.Exists(Path.Combine(dir, legacyExeName));
-            if ((hasFleet || hasExe) && seen.Add(fleetPath))
-                result.Add(fleetPath);
+            if ((hasTarget || hasExe) && seen.Add(targetPath))
+                result.Add(targetPath);
         }
 
         var envOverride = Environment.GetEnvironmentVariable("MINING_FLEET_CONFIG")
                           ?? Environment.GetEnvironmentVariable("XMRIG_FLEET_CONFIG");
-        if (!string.IsNullOrWhiteSpace(envOverride) && File.Exists(envOverride) && seen.Add(envOverride))
-            result.Add(envOverride);
+        if (!string.IsNullOrWhiteSpace(envOverride))
+        {
+            if (string.Equals(fileName, FleetConfigSync.FleetConfigFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                if (File.Exists(envOverride) && seen.Add(envOverride))
+                    result.Add(envOverride);
+            }
+            else
+            {
+                var envDir = Path.GetDirectoryName(envOverride);
+                if (!string.IsNullOrWhiteSpace(envDir) && Directory.Exists(envDir))
+                {
+                    var sibling = Path.Combine(envDir, fileName);
+                    if (seen.Add(sibling)) result.Add(sibling);
+                }
+            }
+        }
 
         if (OperatingSystem.IsWindows())
         {
@@ -351,8 +375,8 @@ public sealed class FleetConfigSyncStore
                     {
                         foreach (var productDir in new[] { "mining-fleet", "xmrig-fleet" })
                         {
-                            var fleetPath = Path.Combine(userDir, "AppData", "Local", "Programs", productDir, FleetConfigSync.FleetConfigFileName);
-                            AddIfInstalled(fleetPath, "mining-fleet.exe", "xmrig-fleet.exe");
+                            var targetPath = Path.Combine(userDir, "AppData", "Local", "Programs", productDir, fileName);
+                            AddIfInstalled(targetPath, "mining-fleet.exe", "xmrig-fleet.exe");
                         }
                     }
                 }
@@ -368,8 +392,8 @@ public sealed class FleetConfigSyncStore
             {
                 foreach (var productDir in new[] { "mining-fleet", "xmrig-fleet" })
                 {
-                    var fleetPath = Path.Combine(localShare, productDir, FleetConfigSync.FleetConfigFileName);
-                    AddIfInstalled(fleetPath, "mining-fleet", "xmrig-fleet");
+                    var targetPath = Path.Combine(localShare, productDir, fileName);
+                    AddIfInstalled(targetPath, "mining-fleet", "xmrig-fleet");
                 }
             }
         }

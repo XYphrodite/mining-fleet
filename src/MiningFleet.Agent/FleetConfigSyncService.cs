@@ -22,6 +22,7 @@ public sealed class FleetConfigSyncService : BackgroundService
     private static readonly TimeSpan PeerTimeout = TimeSpan.FromSeconds(4);
 
     private readonly FleetConfigSyncStore _store;
+    private readonly LifetimeLedgerSyncStore? _lifetimeStore;
     private readonly IOptions<AgentOptions> _options;
     private readonly ILogger<FleetConfigSyncService> _log;
     private readonly Func<FleetPeerEndpoint, HttpClient> _clientFactory;
@@ -39,9 +40,11 @@ public sealed class FleetConfigSyncService : BackgroundService
         IOptions<AgentOptions> options,
         ILogger<FleetConfigSyncService> log,
         Func<FleetPeerEndpoint, HttpClient>? clientFactory = null,
-        Func<string, bool>? isSelfHost = null)
+        Func<string, bool>? isSelfHost = null,
+        LifetimeLedgerSyncStore? lifetimeStore = null)
     {
         _store = store;
+        _lifetimeStore = lifetimeStore;
         _options = options;
         _log = log;
         _clientFactory = clientFactory ?? DefaultClientFactory;
@@ -165,6 +168,11 @@ public sealed class FleetConfigSyncService : BackgroundService
             {
                 await Task.WhenAll(pushTargets.Select(p => PushPeerConfigAsync(p, current, ct)));
             }
+
+            if (_lifetimeStore is not null && latestPeers.Count > 0)
+            {
+                await SyncLifetimeLedgerWithPeersAsync(latestPeers, ct);
+            }
         }
         finally
         {
@@ -172,12 +180,62 @@ public sealed class FleetConfigSyncService : BackgroundService
         }
     }
 
-    private async Task<PeerProbe> ProbePeerAsync(FleetPeerEndpoint peer, CancellationToken ct)
+    private async Task SyncLifetimeLedgerWithPeersAsync(IReadOnlyList<FleetPeerEndpoint> peers, CancellationToken ct)
+    {
+        if (_lifetimeStore is null) return;
+
+        _lifetimeStore.RefreshFromLocalFiles(out _);
+        var current = _lifetimeStore.GetCurrentSync();
+        var currentMeta = current is null
+            ? null
+            : new FleetConfigMetaDto(current.UpdatedAtUtc, current.Sha256, current.OriginHost);
+
+        var probes = await Task.WhenAll(peers.Select(p => ProbePeerRouteAsync(p, "lifetime-ledger/meta", ct)));
+
+        var newerPeers = probes
+            .Where(p => !p.IsSelf && p.Supported && p.Meta is not null && FleetConfigSync.IsNewer(p.Meta, currentMeta))
+            .OrderByDescending(p => p.Meta!.UpdatedAtUtc)
+            .ThenByDescending(p => p.Meta!.Sha256, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var winner in newerPeers)
+        {
+            var pulled = await FetchPeerRouteAsync(winner.Peer, "lifetime-ledger", ct);
+            if (pulled is null) continue;
+
+            var applied = _lifetimeStore.ApplyRemote(pulled);
+            if (applied.Accepted)
+            {
+                current = _lifetimeStore.GetCurrentSync();
+                currentMeta = current is null
+                    ? null
+                    : new FleetConfigMetaDto(current.UpdatedAtUtc, current.Sha256, current.OriginHost);
+                break;
+            }
+        }
+
+        if (current is null || currentMeta is null) return;
+
+        var pushTargets = probes
+            .Where(p => !p.IsSelf && p.Supported && (p.Meta is null || FleetConfigSync.IsNewer(currentMeta, p.Meta)))
+            .Select(p => p.Peer)
+            .ToList();
+
+        if (pushTargets.Count > 0)
+        {
+            await Task.WhenAll(pushTargets.Select(p => PushPeerRouteAsync(p, "lifetime-ledger", current, "lifetime-income.json", ct)));
+        }
+    }
+
+    private Task<PeerProbe> ProbePeerAsync(FleetPeerEndpoint peer, CancellationToken ct) =>
+        ProbePeerRouteAsync(peer, "fleet-config/meta", ct);
+
+    private async Task<PeerProbe> ProbePeerRouteAsync(FleetPeerEndpoint peer, string route, CancellationToken ct)
     {
         try
         {
             using var client = _clientFactory(peer);
-            using var response = await client.GetAsync("fleet-config/meta", ct);
+            using var response = await client.GetAsync(route, ct);
             if (response.Headers.TryGetValues(FleetConfigSync.NodeIdHeader, out var ids)
                 && ids.Any(id => string.Equals(id, NodeInstanceId, StringComparison.Ordinal)))
             {
@@ -202,12 +260,15 @@ public sealed class FleetConfigSyncService : BackgroundService
         }
     }
 
-    private async Task<FleetConfigSyncDto?> FetchPeerConfigAsync(FleetPeerEndpoint peer, CancellationToken ct)
+    private Task<FleetConfigSyncDto?> FetchPeerConfigAsync(FleetPeerEndpoint peer, CancellationToken ct) =>
+        FetchPeerRouteAsync(peer, "fleet-config", ct);
+
+    private async Task<FleetConfigSyncDto?> FetchPeerRouteAsync(FleetPeerEndpoint peer, string route, CancellationToken ct)
     {
         try
         {
             using var client = _clientFactory(peer);
-            using var response = await client.GetAsync("fleet-config", ct);
+            using var response = await client.GetAsync(route, ct);
             if (!response.IsSuccessStatusCode) return null;
             return await response.Content.ReadFromJsonAsync<FleetConfigSyncDto>(JsonOptions, ct);
         }
@@ -217,18 +278,21 @@ public sealed class FleetConfigSyncService : BackgroundService
         }
     }
 
-    private async Task PushPeerConfigAsync(FleetPeerEndpoint peer, FleetConfigSyncDto payload, CancellationToken ct)
+    private Task PushPeerConfigAsync(FleetPeerEndpoint peer, FleetConfigSyncDto payload, CancellationToken ct) =>
+        PushPeerRouteAsync(peer, "fleet-config", payload, "fleet.json", ct);
+
+    private async Task PushPeerRouteAsync(FleetPeerEndpoint peer, string route, FleetConfigSyncDto payload, string label, CancellationToken ct)
     {
         try
         {
             using var client = _clientFactory(peer);
-            using var response = await client.PutAsJsonAsync("fleet-config", payload, JsonOptions, ct);
+            using var response = await client.PutAsJsonAsync(route, payload, JsonOptions, ct);
             if (!response.IsSuccessStatusCode) return;
 
             var result = await response.Content.ReadFromJsonAsync<FleetConfigPushResultDto>(JsonOptions, ct);
             if (result is { Accepted: true, Status: "updated" })
             {
-                _log.LogInformation("Pushed newer fleet.json to peer {Peer} ({Endpoint}).", peer.Name, peer.Endpoint);
+                _log.LogInformation("Pushed newer {File} to peer {Peer} ({Endpoint}).", label, peer.Name, peer.Endpoint);
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)

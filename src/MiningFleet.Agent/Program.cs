@@ -70,7 +70,12 @@ builder.Services.AddSingleton(new LifetimeTracker(basePath));
 builder.Services.AddSingleton<LifetimeTrackerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<LifetimeTrackerService>());
 builder.Services.AddSingleton(sp => new FleetConfigSyncStore(basePath, log: sp.GetService<ILogger<FleetConfigSyncStore>>()));
-builder.Services.AddSingleton<FleetConfigSyncService>();
+builder.Services.AddSingleton(sp => new LifetimeLedgerSyncStore(basePath, log: sp.GetService<ILogger<LifetimeLedgerSyncStore>>()));
+builder.Services.AddSingleton(sp => new FleetConfigSyncService(
+    sp.GetRequiredService<FleetConfigSyncStore>(),
+    sp.GetRequiredService<IOptions<AgentOptions>>(),
+    sp.GetRequiredService<ILogger<FleetConfigSyncService>>(),
+    lifetimeStore: sp.GetRequiredService<LifetimeLedgerSyncStore>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FleetConfigSyncService>());
 builder.Services.AddHttpClient("github", client =>
 {
@@ -126,7 +131,7 @@ var api = app.MapGroup("/api/v1");
 
 api.MapGet("/info", () => Info());
 
-api.MapGet("/status", async (MinerService miner, HardwareService hw, ThrottleService throttle, SessionMonitorService monitor, GpuMinerService gpu, ResourceMonitorService resources, MinerWatchdogService watchdog, LifetimeTrackerService lifetime, MinerConfigStore store, FleetConfigSyncStore fleetSync, IOptions<AgentOptions> opts, CancellationToken ct) =>
+api.MapGet("/status", async (MinerService miner, HardwareService hw, ThrottleService throttle, SessionMonitorService monitor, GpuMinerService gpu, ResourceMonitorService resources, MinerWatchdogService watchdog, LifetimeTrackerService lifetime, MinerConfigStore store, FleetConfigSyncStore fleetSync, LifetimeLedgerSyncStore lifetimeSync, IOptions<AgentOptions> opts, CancellationToken ct) =>
 {
     // Sensors and the two miner APIs are independent, so read them together. Both miner reads are
     // capped by their own three-second client timeout, so this stays inside the console's eight.
@@ -143,6 +148,7 @@ api.MapGet("/status", async (MinerService miner, HardwareService hw, ThrottleSer
         Lifetime = lifetime.Snapshot(),
         PricePerKwh = store.EffectivePricePerKwh(opts.Value.PricePerKwh),
         FleetConfig = fleetSync.CurrentMeta,
+        LifetimeLedger = lifetimeSync.CurrentMeta,
         ResourceUsage = resources.Current,
     };
 });
@@ -230,6 +236,40 @@ api.MapPut("/fleet-config", (HttpContext http, FleetConfigSyncDto incoming, Flee
 {
     http.Response.Headers[FleetConfigSync.NodeIdHeader] = syncSvc.NodeInstanceId;
     var result = fleetSync.ApplyRemote(incoming);
+    if (result.Accepted && result.Status == "updated")
+        syncSvc.TriggerFanOut();
+
+    return result.Status == "invalid"
+        ? Results.BadRequest(result)
+        : Results.Ok(result);
+});
+
+api.MapGet("/lifetime-ledger/meta", (HttpContext http, LifetimeLedgerSyncStore lifetimeSync, FleetConfigSyncService syncSvc) =>
+{
+    http.Response.Headers[FleetConfigSync.NodeIdHeader] = syncSvc.NodeInstanceId;
+    if (lifetimeSync.RefreshFromLocalFiles(out _))
+        syncSvc.TriggerFanOut();
+
+    return lifetimeSync.CurrentMeta is { } meta
+        ? Results.Ok(meta)
+        : Results.NoContent();
+});
+
+api.MapGet("/lifetime-ledger", (HttpContext http, LifetimeLedgerSyncStore lifetimeSync, FleetConfigSyncService syncSvc) =>
+{
+    http.Response.Headers[FleetConfigSync.NodeIdHeader] = syncSvc.NodeInstanceId;
+    if (lifetimeSync.RefreshFromLocalFiles(out _))
+        syncSvc.TriggerFanOut();
+
+    return lifetimeSync.GetCurrentSync() is { } sync
+        ? Results.Ok(sync)
+        : Results.NoContent();
+});
+
+api.MapPut("/lifetime-ledger", (HttpContext http, FleetConfigSyncDto incoming, LifetimeLedgerSyncStore lifetimeSync, FleetConfigSyncService syncSvc) =>
+{
+    http.Response.Headers[FleetConfigSync.NodeIdHeader] = syncSvc.NodeInstanceId;
+    var result = lifetimeSync.ApplyRemote(incoming);
     if (result.Accepted && result.Status == "updated")
         syncSvc.TriggerFanOut();
 

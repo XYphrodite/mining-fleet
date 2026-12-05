@@ -134,6 +134,34 @@ public sealed class AgentClient : IDisposable
         return await response.Content.ReadFromJsonAsync<FleetConfigPushResultDto>(JsonOptions, ct);
     }
 
+    public async Task<(bool Supported, FleetConfigMetaDto? Meta)> GetLifetimeLedgerMetaAsync(CancellationToken ct)
+    {
+        using var response = await _http.GetAsync("lifetime-ledger/meta", ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return (false, null);
+        if (response.StatusCode == System.Net.HttpStatusCode.NoContent) return (true, null);
+        response.EnsureSuccessStatusCode();
+        var meta = await response.Content.ReadFromJsonAsync<FleetConfigMetaDto>(JsonOptions, ct);
+        return (true, meta);
+    }
+
+    public async Task<FleetConfigSyncDto?> GetLifetimeLedgerAsync(CancellationToken ct)
+    {
+        using var response = await _http.GetAsync("lifetime-ledger", ct);
+        if (response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.NoContent)
+            return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<FleetConfigSyncDto>(JsonOptions, ct);
+    }
+
+    public async Task<FleetConfigPushResultDto?> PutLifetimeLedgerAsync(FleetConfigSyncDto payload, CancellationToken ct)
+    {
+        using var response = await _http.PutAsJsonAsync("lifetime-ledger", payload, JsonOptions, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode && response.StatusCode != System.Net.HttpStatusCode.BadRequest)
+            response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<FleetConfigPushResultDto>(JsonOptions, ct);
+    }
+
     /// <summary>Downloads and unpacks xmrig on the node. Slow, so it gets its own long timeout.</summary>
     public async Task<InstallResultDto?> InstallAsync(InstallRequestDto request, CancellationToken ct)
     {

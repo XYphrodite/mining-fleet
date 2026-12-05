@@ -82,12 +82,135 @@ public sealed class LifetimeIncomeLedger
 
     private readonly string? _path;
     private readonly object _gate = new();
-    private readonly Dictionary<string, PersistedNodeRecord> _records;
+    private Dictionary<string, PersistedNodeRecord> _records;
+    private FleetConfigMetaDto? _syncMeta;
+
+    public string? FilePath => _path;
+
+    public FleetConfigMetaDto? SyncMeta
+    {
+        get { lock (_gate) return _syncMeta; }
+    }
 
     public LifetimeIncomeLedger(string? path = null)
     {
         _path = path;
-        _records = Load(path);
+        (_records, _syncMeta) = LoadWithMeta(path);
+    }
+
+    /// <summary>
+    /// Reloads <c>lifetime-income.json</c> from disk when an external writer (such as the local
+    /// agent receiving a peer sync) has replaced it with different content.
+    /// </summary>
+    public bool RefreshFromDiskIfChanged()
+    {
+        lock (_gate) return RefreshFromDiskIfChangedLocked();
+    }
+
+    private bool RefreshFromDiskIfChangedLocked()
+    {
+        if (string.IsNullOrWhiteSpace(_path) || !File.Exists(_path)) return false;
+
+        string json;
+        DateTimeOffset mtimeUtc;
+        try
+        {
+            json = File.ReadAllText(_path);
+            mtimeUtc = new DateTimeOffset(File.GetLastWriteTimeUtc(_path), TimeSpan.Zero);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        if (!FleetConfigSync.TryValidateJson(json, out _)) return false;
+
+        var sha = FleetConfigSync.ComputeSha256(json);
+        if (_syncMeta is not null && string.Equals(_syncMeta.Sha256, sha, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var reloaded = ParseRecords(json);
+        if (reloaded is null) return false;
+
+        var effectiveTime = mtimeUtc;
+        if (_syncMeta is not null && effectiveTime <= _syncMeta.UpdatedAtUtc)
+            effectiveTime = _syncMeta.UpdatedAtUtc.AddMilliseconds(1);
+
+        _records = reloaded;
+        _syncMeta = new FleetConfigMetaDto(effectiveTime, sha, Environment.MachineName);
+        return true;
+    }
+
+    /// <summary>Applies a newer synced <c>lifetime-income.json</c> pulled from a peer agent.</summary>
+    public bool ApplySynced(string json, DateTimeOffset updatedAtUtc, string? originHost)
+    {
+        if (!FleetConfigSync.TryValidateJson(json, out _)) return false;
+
+        lock (_gate)
+        {
+            var reloaded = ParseRecords(json);
+            if (reloaded is null) return false;
+
+            var sha = FleetConfigSync.ComputeSha256(json);
+            if (!string.IsNullOrWhiteSpace(_path))
+            {
+                try
+                {
+                    FleetConfigSync.WriteFileAtomic(_path, json, updatedAtUtc);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return false;
+                }
+            }
+
+            _records = reloaded;
+            _syncMeta = new FleetConfigMetaDto(updatedAtUtc, sha, originHost);
+            return true;
+        }
+    }
+
+    /// <summary>Builds the sync envelope for the current <c>lifetime-income.json</c>, or null if empty.</summary>
+    public FleetConfigSyncDto? ToSyncEnvelope()
+    {
+        lock (_gate)
+        {
+            RefreshFromDiskIfChangedLocked();
+
+            string json;
+            if (!string.IsNullOrWhiteSpace(_path) && File.Exists(_path))
+            {
+                try { json = File.ReadAllText(_path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+            }
+            else if (_records.Count > 0)
+            {
+                json = SerializeCurrentLocked();
+            }
+            else
+            {
+                return null;
+            }
+
+            if (!FleetConfigSync.TryValidateJson(json, out _)) return null;
+
+            var sha = FleetConfigSync.ComputeSha256(json);
+            var meta = _syncMeta;
+            var updatedAt = meta is not null && string.Equals(meta.Sha256, sha, StringComparison.OrdinalIgnoreCase)
+                ? meta.UpdatedAtUtc
+                : (!string.IsNullOrWhiteSpace(_path) && File.Exists(_path)
+                    ? new DateTimeOffset(File.GetLastWriteTimeUtc(_path), TimeSpan.Zero)
+                    : DateTimeOffset.UtcNow);
+
+            _syncMeta = new FleetConfigMetaDto(updatedAt, sha, meta?.OriginHost ?? Environment.MachineName);
+            return new FleetConfigSyncDto
+            {
+                UpdatedAtUtc = updatedAt,
+                Sha256 = sha,
+                Json = json,
+                OriginHost = _syncMeta.OriginHost,
+            };
+        }
     }
 
     public static LifetimeIncomeLedger For(FleetConfig config)
@@ -146,6 +269,7 @@ public sealed class LifetimeIncomeLedger
 
         lock (_gate)
         {
+            RefreshFromDiskIfChangedLocked();
             var dirty = false;
 
             foreach (var state in states)
@@ -615,15 +739,35 @@ public sealed class LifetimeIncomeLedger
 
     private static double Clean(double value) => double.IsFinite(value) && value > 0 ? value : 0.0;
 
-    private static Dictionary<string, PersistedNodeRecord> Load(string? path)
+    private static (Dictionary<string, PersistedNodeRecord> Records, FleetConfigMetaDto? Meta) LoadWithMeta(string? path)
     {
-        var map = new Dictionary<string, PersistedNodeRecord>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return map;
+        var empty = new Dictionary<string, PersistedNodeRecord>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return (empty, null);
 
         try
         {
-            var dto = JsonSerializer.Deserialize<PersistedLedgerFile>(File.ReadAllText(path), JsonOptions);
-            if (dto?.Nodes is null) return map;
+            var json = File.ReadAllText(path);
+            var records = ParseRecords(json);
+            if (records is null) return (empty, null);
+
+            var sha = FleetConfigSync.ComputeSha256(json);
+            var mtimeUtc = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
+            return (records, new FleetConfigMetaDto(mtimeUtc, sha, Environment.MachineName));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (empty, null);
+        }
+    }
+
+    private static Dictionary<string, PersistedNodeRecord>? ParseRecords(string json)
+    {
+        try
+        {
+            var dto = JsonSerializer.Deserialize<PersistedLedgerFile>(json, JsonOptions);
+            if (dto?.Nodes is null) return null;
+
+            var map = new Dictionary<string, PersistedNodeRecord>(StringComparer.OrdinalIgnoreCase);
             foreach (var rec in dto.Nodes)
             {
                 if (string.IsNullOrWhiteSpace(rec.NodeName)) continue;
@@ -632,30 +776,39 @@ public sealed class LifetimeIncomeLedger
                 rec.LastGpuBuckets = new Dictionary<string, double>(rec.LastGpuBuckets ?? new(), StringComparer.OrdinalIgnoreCase);
                 map[rec.NodeName] = rec;
             }
+            return map;
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (JsonException)
         {
+            return null;
         }
-
-        return map;
     }
 
-    private void SaveLocked()
+    private string SerializeCurrentLocked()
     {
-        if (string.IsNullOrWhiteSpace(_path)) return;
-
         var file = new PersistedLedgerFile
         {
             Nodes = _records.Values
                 .OrderBy(r => r.NodeName, StringComparer.OrdinalIgnoreCase)
                 .ToList(),
         };
+        return JsonSerializer.Serialize(file, JsonOptions);
+    }
 
-        var tmp = _path + ".tmp";
+    private void SaveLocked()
+    {
+        if (string.IsNullOrWhiteSpace(_path)) return;
+
+        var json = SerializeCurrentLocked();
+        var sha = FleetConfigSync.ComputeSha256(json);
+        var now = DateTimeOffset.UtcNow;
+        if (_syncMeta is not null && now <= _syncMeta.UpdatedAtUtc)
+            now = _syncMeta.UpdatedAtUtc.AddMilliseconds(1);
+
         try
         {
-            File.WriteAllText(tmp, JsonSerializer.Serialize(file, JsonOptions));
-            File.Move(tmp, _path, overwrite: true);
+            FleetConfigSync.WriteFileAtomic(_path, json, now);
+            _syncMeta = new FleetConfigMetaDto(now, sha, Environment.MachineName);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

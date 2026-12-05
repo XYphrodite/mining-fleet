@@ -51,13 +51,13 @@ public sealed class FleetConfig
     /// GPU mining fleet-wide. Minecraft has no dedicated image name: TLauncher and the official
     /// launcher both run it as javaw.exe, so that is what the rule watches.
     /// </summary>
-    public GpuPauseConfig? PauseWhile { get; set; } = new() { ProcessNames = ["cs2", "dota2", "deadlock", "r5apex", "RustClient", "rust", "GTA5", "GTA5_Enhanced", "javaw", "Minecraft"], QuietSeconds = 300 };
+    public GpuPauseConfig? PauseWhile { get; set; } = new() { ProcessNames = ["cs2", "dota2", "deadlock", "r5apex", "RustClient", "rust", "GTA5", "GTA5_Enhanced", "javaw", "Minecraft"], QuietSeconds = 30 };
 
     /// <summary>
     /// Fleet-wide rule for throttling (not stopping) CPU/GPU mining for light games like DST.
     /// Held at ~45% CPU and throttled GPU while the process runs, restored after QuietSeconds.
     /// </summary>
-    public GpuPauseConfig? ThrottleWhile { get; set; } = new() { ProcessNames = ["dontstarve_steam", "dontstarve"], QuietSeconds = 120 };
+    public GpuPauseConfig? ThrottleWhile { get; set; } = new() { ProcessNames = ["dontstarve_steam", "dontstarve"], QuietSeconds = 30 };
 
     /// <summary>
     /// Optional load-based auto-pause defaults (off unless Enabled is true).
@@ -71,7 +71,7 @@ public sealed class FleetConfig
     /// Uniform pause rule across all nodes — any node hands its card to cs2/dota2/deadlock/r5apex/Rust, GTA 5
     /// and Minecraft (javaw).
     /// </summary>
-    public GpuMinerConfig GpuMiner { get; set; } = new() { PauseWhile = new() { ProcessNames = ["cs2", "dota2", "deadlock", "r5apex", "RustClient", "rust", "GTA5", "GTA5_Enhanced", "javaw", "Minecraft"], QuietSeconds = 300 } };
+    public GpuMinerConfig GpuMiner { get; set; } = new() { PauseWhile = new() { ProcessNames = ["cs2", "dota2", "deadlock", "r5apex", "RustClient", "rust", "GTA5", "GTA5_Enhanced", "javaw", "Minecraft"], QuietSeconds = 30 } };
 
     /// <summary>
     /// Remembered pool and wallet per GPU algorithm (CR29, pearlhash, NEXA) so switching a node
@@ -293,6 +293,7 @@ public sealed class FleetConfig
         MaxCpuTemperatureC = loaded.MaxCpuTemperatureC;
         PauseWhile = loaded.PauseWhile;
         ThrottleWhile = loaded.ThrottleWhile;
+        LoadPause = loaded.LoadPause;
         GpuMiner = loaded.GpuMiner;
         GpuProfiles = loaded.GpuProfiles;
         Nodes = loaded.Nodes;

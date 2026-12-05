@@ -64,6 +64,9 @@ public sealed class FleetService
     private readonly FleetConfig _config;
     private readonly Func<NodeConfig, TimeSpan?, AgentClient>? _clientFactory;
     private readonly SemaphoreSlim _fleetSyncLock = new(1, 1);
+    private readonly SemaphoreSlim _lifetimeSyncLock = new(1, 1);
+    private DateTimeOffset _lastLifetimeAutoPushUtc = DateTimeOffset.MinValue;
+    private static readonly TimeSpan LifetimeAutoPushInterval = TimeSpan.FromSeconds(30);
 
     public FleetService(FleetConfig config, Func<NodeConfig, TimeSpan?, AgentClient>? clientFactory = null)
     {
@@ -526,13 +529,143 @@ public sealed class FleetService
     /// Inspects <c>fleet.json</c> metadata already returned in <see cref="NodeSnapshotDto"/> during
     /// dashboard polling and runs a full sync only when any machine is ahead or behind.
     /// </summary>
+    /// <summary>
+    /// Synchronizes <c>lifetime-income.json</c> across all reachable enabled agents using the same
+    /// last-write-wins protocol as <see cref="SyncFleetConfigAsync"/>.
+    /// </summary>
+    public async Task<FleetConfigSyncReport> SyncLifetimeLedgerAsync(
+        bool forcePushLocal = false,
+        CancellationToken ct = default,
+        TimeSpan? timeout = null)
+    {
+        await _lifetimeSyncLock.WaitAsync(ct);
+        try
+        {
+            var ledger = LifetimeIncomeLedger.For(_config);
+            ledger.RefreshFromDiskIfChanged();
+            var nodes = EnabledNodes;
+            if (nodes.Count == 0)
+                return new FleetConfigSyncReport(null, [], [], [], []);
+
+            var probeTimeout = timeout ?? TimeSpan.FromSeconds(4);
+            var probes = await Task.WhenAll(nodes.Select(async node =>
+            {
+                using var client = CreateClient(node, probeTimeout);
+                try
+                {
+                    var (supported, meta) = await client.GetLifetimeLedgerMetaAsync(ct);
+                    return (Node: node, Online: true, Supported: supported, Meta: meta);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+                {
+                    return (Node: node, Online: false, Supported: false, Meta: (FleetConfigMetaDto?)null);
+                }
+            }));
+
+            string? pulledFrom = null;
+            if (!forcePushLocal)
+            {
+                var newerCandidates = probes
+                    .Where(p => p.Online && p.Supported && p.Meta is not null && FleetConfigSync.IsNewer(p.Meta, ledger.SyncMeta))
+                    .OrderByDescending(p => p.Meta!.UpdatedAtUtc)
+                    .ThenByDescending(p => p.Meta!.Sha256, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                foreach (var winner in newerCandidates)
+                {
+                    using var client = CreateClient(winner.Node, probeTimeout);
+                    try
+                    {
+                        var remote = await client.GetLifetimeLedgerAsync(ct);
+                        if (remote is not null && ledger.ApplySynced(remote.Json, remote.UpdatedAtUtc, remote.OriginHost ?? winner.Node.Name))
+                        {
+                            pulledFrom = winner.Node.Name;
+                            break;
+                        }
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+                    {
+                    }
+                }
+            }
+
+            var envelope = ledger.ToSyncEnvelope();
+            var pushedTo = new List<string>();
+            var upToDate = new List<string>();
+            var unsupported = new List<string>();
+            var offline = new List<string>();
+
+            var currentMeta = envelope is null
+                ? null
+                : new FleetConfigMetaDto(envelope.UpdatedAtUtc, envelope.Sha256, envelope.OriginHost);
+
+            var pushTargets = new List<NodeConfig>();
+            foreach (var probe in probes)
+            {
+                if (!probe.Online) { offline.Add(probe.Node.Name); continue; }
+                if (!probe.Supported) { unsupported.Add(probe.Node.Name); continue; }
+
+                if (envelope is null || currentMeta is null)
+                {
+                    upToDate.Add(probe.Node.Name);
+                    continue;
+                }
+
+                if (forcePushLocal || probe.Meta is null || FleetConfigSync.IsNewer(currentMeta, probe.Meta))
+                    pushTargets.Add(probe.Node);
+                else
+                    upToDate.Add(probe.Node.Name);
+            }
+
+            if (pushTargets.Count > 0 && envelope is not null)
+            {
+                var pushEnvelope = forcePushLocal
+                    ? new FleetConfigSyncDto
+                    {
+                        UpdatedAtUtc = DateTimeOffset.UtcNow,
+                        Sha256 = envelope.Sha256,
+                        Json = envelope.Json,
+                        OriginHost = Environment.MachineName,
+                    }
+                    : envelope;
+
+                var pushResults = await Task.WhenAll(pushTargets.Select(async node =>
+                {
+                    using var client = CreateClient(node, probeTimeout);
+                    try
+                    {
+                        var res = await client.PutLifetimeLedgerAsync(pushEnvelope, ct);
+                        return (Node: node.Name, Result: res);
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+                    {
+                        return (Node: node.Name, Result: (FleetConfigPushResultDto?)null);
+                    }
+                }));
+
+                foreach (var (name, res) in pushResults)
+                {
+                    if (res is null) offline.Add(name);
+                    else if (res.Accepted && res.Status == "updated") pushedTo.Add(name);
+                    else upToDate.Add(name);
+                }
+            }
+
+            return new FleetConfigSyncReport(pulledFrom, pushedTo, upToDate, unsupported, offline);
+        }
+        finally
+        {
+            _lifetimeSyncLock.Release();
+        }
+    }
+
     public async Task<FleetConfigSyncReport?> ObserveSnapshotsForSyncAsync(IReadOnlyList<NodeState> states, CancellationToken ct)
     {
         var localEdited = _config.RefreshFromDiskIfChanged();
         var localMeta = _config.SyncMeta;
 
-        var needsSync = localEdited;
-        if (!needsSync)
+        var needsFleetSync = localEdited;
+        if (!needsFleetSync)
         {
             foreach (var state in states)
             {
@@ -540,14 +673,42 @@ public sealed class FleetService
                 if (remoteMeta is null) continue;
                 if (FleetConfigSync.IsNewer(remoteMeta, localMeta) || FleetConfigSync.IsNewer(localMeta, remoteMeta))
                 {
-                    needsSync = true;
+                    needsFleetSync = true;
                     break;
                 }
             }
         }
 
-        if (!needsSync) return null;
-        return await SyncFleetConfigAsync(forcePushLocal: false, ct, TimeSpan.FromSeconds(4));
+        FleetConfigSyncReport? fleetReport = null;
+        if (needsFleetSync)
+            fleetReport = await SyncFleetConfigAsync(forcePushLocal: false, ct, TimeSpan.FromSeconds(4));
+
+        // Also keep lifetime-income.json synchronized across consoles via agents:
+        // pull immediately when any peer is ahead; push local ledger growth at most once per 30s.
+        var ledger = LifetimeIncomeLedger.For(_config);
+        ledger.RefreshFromDiskIfChanged();
+        var localLedgerMeta = ledger.SyncMeta;
+        var remoteLedgerAhead = false;
+        var localLedgerAhead = false;
+        foreach (var state in states)
+        {
+            var remoteMeta = state.Snapshot?.LifetimeLedger;
+            if (remoteMeta is null)
+            {
+                if (state.Online && localLedgerMeta is not null) localLedgerAhead = true;
+                continue;
+            }
+            if (FleetConfigSync.IsNewer(remoteMeta, localLedgerMeta)) { remoteLedgerAhead = true; break; }
+            if (localLedgerMeta is not null && FleetConfigSync.IsNewer(localLedgerMeta, remoteMeta)) localLedgerAhead = true;
+        }
+
+        if (remoteLedgerAhead || (localLedgerAhead && DateTimeOffset.UtcNow - _lastLifetimeAutoPushUtc >= LifetimeAutoPushInterval))
+        {
+            await SyncLifetimeLedgerAsync(forcePushLocal: false, ct, TimeSpan.FromSeconds(4));
+            if (localLedgerAhead) _lastLifetimeAutoPushUtc = DateTimeOffset.UtcNow;
+        }
+
+        return fleetReport;
     }
 
     private static string Describe(Exception ex) => ex switch

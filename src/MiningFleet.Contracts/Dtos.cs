@@ -126,6 +126,12 @@ public sealed record NodeSnapshotDto(AgentInfoDto Agent, MinerStatusDto Miner, H
     public FleetConfigMetaDto? FleetConfig { get; init; }
 
     /// <summary>
+    /// Metadata for the newest <c>lifetime-income.json</c> held by this agent, or null on older
+    /// agents (and agents that have not received one yet).
+    /// </summary>
+    public FleetConfigMetaDto? LifetimeLedger { get; init; }
+
+    /// <summary>
     /// Live per-resource load (CPU, GPU, VRAM) with the miners' own share separated out,
     /// plus whether each resource is currently considered in use by external workloads.
     /// </summary>
@@ -761,7 +767,7 @@ public sealed record LoadPauseSettingsDto
     public const double DefaultGpuThresholdMiningPercent = 5.0;
     public const double DefaultVramThresholdMb = 1024.0;
     public const int DefaultConfirmSeconds = 5;
-    public const int DefaultQuietSeconds = 180;
+    public const int DefaultQuietSeconds = 30;
 
     /// <summary>Master switch. Off unless explicitly set to true.</summary>
     public bool? Enabled { get; init; }

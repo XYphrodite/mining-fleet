@@ -205,19 +205,26 @@ public static class Cli
     {
         var forcePush = args.Any(a => a.Equals("--push", StringComparison.OrdinalIgnoreCase));
         var report = await fleet.SyncFleetConfigAsync(forcePushLocal: forcePush, ct);
+        PrintSyncReport("fleet.json", report);
 
+        var ledgerReport = await fleet.SyncLifetimeLedgerAsync(forcePushLocal: forcePush, ct);
+        PrintSyncReport("lifetime-income.json", ledgerReport);
+
+        return report.Offline.Count > 0 || ledgerReport.Offline.Count > 0 ? 1 : 0;
+    }
+
+    private static void PrintSyncReport(string fileName, FleetConfigSyncReport report)
+    {
         if (report.PulledFrom is not null)
-            UiHelpers.Result(true, $"pulled newer fleet.json from {report.PulledFrom}");
+            UiHelpers.Result(true, $"pulled newer {fileName} from {report.PulledFrom}");
         if (report.PushedTo.Count > 0)
-            UiHelpers.Result(true, $"pushed newest fleet.json to {string.Join(", ", report.PushedTo)}");
+            UiHelpers.Result(true, $"pushed newest {fileName} to {string.Join(", ", report.PushedTo)}");
         if (report.UpToDate.Count > 0)
-            AnsiConsole.MarkupLine($"[grey]up to date: {UiHelpers.Escape(string.Join(", ", report.UpToDate))}[/]");
+            AnsiConsole.MarkupLine($"[grey]{fileName} up to date: {UiHelpers.Escape(string.Join(", ", report.UpToDate))}[/]");
         if (report.Unsupported.Count > 0)
-            AnsiConsole.MarkupLine($"[yellow]needs agent upgrade (no sync): {UiHelpers.Escape(string.Join(", ", report.Unsupported))}[/]");
+            AnsiConsole.MarkupLine($"[yellow]{fileName} needs agent upgrade (no sync): {UiHelpers.Escape(string.Join(", ", report.Unsupported))}[/]");
         if (report.Offline.Count > 0)
-            AnsiConsole.MarkupLine($"[grey]offline: {UiHelpers.Escape(string.Join(", ", report.Offline))}[/]");
-
-        return report.Offline.Count > 0 ? 1 : 0;
+            AnsiConsole.MarkupLine($"[grey]{fileName} offline: {UiHelpers.Escape(string.Join(", ", report.Offline))}[/]");
     }
 
     private static async Task<int> UpgradeAgentsAsync(FleetConfig config, FleetService fleet, string[] names, CancellationToken ct)

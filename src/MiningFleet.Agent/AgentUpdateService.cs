@@ -42,6 +42,8 @@ public sealed class AgentUpdateService
         LifetimeTracker.FileName,
         FleetConfigSync.FleetConfigFileName,
         FleetConfigSync.SyncMetadataFileName,
+        FleetConfigSync.LifetimeLedgerFileName,
+        FleetConfigSync.LifetimeSyncMetadataFileName,
     ];
 
     /// <summary>Exposed so a test can assert the list still covers everything that identifies a node.</summary>

@@ -18,6 +18,8 @@ public static class FleetConfigSync
 {
     public const string FleetConfigFileName = "fleet.json";
     public const string SyncMetadataFileName = "fleet.sync.json";
+    public const string LifetimeLedgerFileName = "lifetime-income.json";
+    public const string LifetimeSyncMetadataFileName = "lifetime-income.sync.json";
     public const string NodeIdHeader = "X-Fleet-Node-Id";
     public const int DefaultAgentPort = 47800;
 
