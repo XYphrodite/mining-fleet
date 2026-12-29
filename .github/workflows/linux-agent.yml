@@ -35,6 +35,21 @@ jobs:
       - name: Publish Linux x64 agent
         working-directory: mining-fleet
         run: dotnet publish src/MiningFleet.Agent/MiningFleet.Agent.csproj --configuration Release --runtime linux-x64 --self-contained true --output "$RUNNER_TEMP/mining-fleet-agent"
+      - name: Check published agent starts on Linux
+        run: |
+          cd "$RUNNER_TEMP/mining-fleet-agent"
+          Agent__ListenUrl=http://127.0.0.1:47840 Agent__AutoStartMiner=false ./mining-fleet-agent > "$RUNNER_TEMP/agent-smoke.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..20}; do
+            if curl -fsS -H 'X-Fleet-Token: CHANGE-ME-shared-secret' http://127.0.0.1:47840/api/v1/hardware > /dev/null; then
+              exit 0
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/agent-smoke.log"
+          exit 1
       - name: Pack agent
         run: tar -czf "$RUNNER_TEMP/mining-fleet-agent-linux-x64.tar.gz" -C "$RUNNER_TEMP/mining-fleet-agent" .
       - uses: actions/upload-artifact@v4
