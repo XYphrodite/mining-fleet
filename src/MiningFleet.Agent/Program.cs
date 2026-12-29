@@ -164,13 +164,19 @@ api.MapGet("/usage", (ResourceMonitorService resources) => resources.Current);
 api.MapGet("/config", (MinerConfigStore store) => store.Current);
 api.MapPut("/config", (MinerConfigDto patch, MinerConfigStore store, SessionMonitorService monitor) =>
 {
-    var saved = store.Update(patch);
+    MinerConfigDto saved;
+    try { saved = store.UpdatePersisted(patch); }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status500InternalServerError,
+            title: "Could not save miner configuration");
+    }
 
     // Only act when the push actually carried the flag: a pool-settings push leaves it null and
     // must not silently tear down a node's session monitor.
     if (patch.KeepMonitorOpen is { } wanted) monitor.Apply(wanted);
 
-    return saved;
+    return Results.Ok(saved);
 });
 
 api.MapPost("/install", (InstallRequestDto request, InstallerService installer, CancellationToken ct) =>

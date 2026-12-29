@@ -69,6 +69,11 @@ public sealed class AgentUpdateService
     {
         var from = CurrentVersion;
 
+        // The current payload resolver and restart handover use Windows releases and cmd/sc.
+        // Refuse before touching any installed files, rather than strand a Linux node.
+        if (!OperatingSystem.IsWindows())
+            return new AgentUpdateResultDto(false, "Agent self-update is not supported on this platform; update using the service manager.", from, null, false);
+
         // An explicit URL is the operator's override: it skips release resolution and the
         // checksum (there is none published for an arbitrary address), but never the
         // payload check, the identity-file protection, or the restart handover.

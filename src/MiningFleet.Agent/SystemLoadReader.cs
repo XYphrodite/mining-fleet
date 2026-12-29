@@ -38,6 +38,7 @@ public sealed class SystemLoadReader
     private long _lastIdle, _lastKernel, _lastUser;
     private long _lastMinerTicks;
     private bool _primed;
+    private readonly LinuxCpuSampler _linuxCpu = new(MinerProcessName);
 
     /// <summary>
     /// Load since the previous call.
@@ -58,6 +59,16 @@ public sealed class SystemLoadReader
     public SystemLoad Read()
     {
         var memory = ReadMemoryPercent();
+
+        if (OperatingSystem.IsLinux())
+        {
+            var sample = _linuxCpu.Read();
+            return sample.Usable
+                ? new SystemLoad(sample.Total, sample.Miner, sample.Other, memory, true)
+                : Unusable(memory);
+        }
+
+        if (!OperatingSystem.IsWindows()) return Unusable(memory);
 
         if (!GetSystemTimes(out var idle, out var kernel, out var user))
             return Unusable(memory);
@@ -103,7 +114,11 @@ public sealed class SystemLoadReader
     private static SystemLoad Unusable(double memory) => new(0, 0, 0, memory, Usable: false);
 
     /// <summary>Forgets the previous sample, so the next reading starts a fresh difference.</summary>
-    public void Reset() => _primed = false;
+    public void Reset()
+    {
+        _primed = false;
+        _linuxCpu.Reset();
+    }
 
     /// <summary>
     /// The miner's combined CPU time, and whether it is really known.
@@ -142,6 +157,23 @@ public sealed class SystemLoadReader
 
     private static double ReadMemoryPercent()
     {
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                var lines = File.ReadAllLines("/proc/meminfo");
+                static long ReadKb(string[] lines, string key)
+                {
+                    var line = lines.FirstOrDefault(l => l.StartsWith(key + ":", StringComparison.Ordinal));
+                    var fields = line?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    return fields is { Length: >= 2 } && long.TryParse(fields[1], out var value) ? value : 0;
+                }
+                var total = ReadKb(lines, "MemTotal");
+                var available = ReadKb(lines, "MemAvailable");
+                return total > 0 && available > 0 ? Math.Clamp(100.0 * (total - available) / total, 0, 100) : 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+        }
         try
         {
             var status = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };

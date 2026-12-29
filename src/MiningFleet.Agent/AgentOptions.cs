@@ -55,6 +55,7 @@ public sealed class MinerConfigStore
     private readonly string _apiTokenPath;
     private readonly object _gate = new();
     private MinerConfigDto _current;
+    private bool _loadFailed;
 
     public MinerConfigStore(string basePath)
     {
@@ -107,11 +108,16 @@ public sealed class MinerConfigStore
         }
     }
 
-    public MinerConfigDto Update(MinerConfigDto patch)
+    public MinerConfigDto Update(MinerConfigDto patch) => UpdateCore(patch, requirePersistence: false);
+
+    /// <summary>For explicit API changes: fail without changing live state if saving fails.</summary>
+    public MinerConfigDto UpdatePersisted(MinerConfigDto patch) => UpdateCore(patch, requirePersistence: true);
+
+    private MinerConfigDto UpdateCore(MinerConfigDto patch, bool requirePersistence)
     {
         lock (_gate)
         {
-            _current = new MinerConfigDto
+            var next = new MinerConfigDto
             {
                 ExecutablePath = patch.ExecutablePath ?? _current.ExecutablePath,
                 ConfigPath = patch.ConfigPath ?? _current.ConfigPath,
@@ -140,7 +146,13 @@ public sealed class MinerConfigStore
                 MinerWanted = patch.MinerWanted ?? _current.MinerWanted,
                 GpuWanted = patch.GpuWanted ?? _current.GpuWanted,
             };
-            Save(_current);
+            try { Save(next); }
+            catch (Exception ex) when (!requirePersistence && (ex is IOException or UnauthorizedAccessException))
+            {
+                // Preserve the existing runtime behavior for watchdog, stop and pause paths.
+                // The explicit config API uses UpdatePersisted and reports these failures.
+            }
+            _current = next;
             return _current;
         }
     }
@@ -149,8 +161,10 @@ public sealed class MinerConfigStore
     {
         lock (_gate)
         {
-            _current = _current with { ExecutablePath = null };
-            Save(_current);
+            var next = _current with { ExecutablePath = null };
+            try { Save(next); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            _current = next;
             return _current;
         }
     }
@@ -159,9 +173,11 @@ public sealed class MinerConfigStore
     {
         lock (_gate)
         {
-            if (_current.GpuMiner is not null)
-                _current = _current with { GpuMiner = _current.GpuMiner with { ExecutablePath = null } };
-            Save(_current);
+            var next = _current.GpuMiner is null ? _current
+                : _current with { GpuMiner = _current.GpuMiner with { ExecutablePath = null } };
+            try { Save(next); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            _current = next;
             return _current;
         }
     }
@@ -299,23 +315,41 @@ public sealed class MinerConfigStore
         try
         {
             if (File.Exists(_path))
-                return JsonSerializer.Deserialize<MinerConfigDto>(File.ReadAllText(_path)) ?? new MinerConfigDto();
+                return JsonSerializer.Deserialize<MinerConfigDto>(File.ReadAllText(_path))
+                    ?? throw new JsonException("Miner configuration must be a JSON object.");
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
-            // A corrupt or unreadable file must not stop the agent from coming up.
+            // Start the agent, but never overwrite data we could not read. Repair the file
+            // and restart to clear this guard; runtime updates retain their old best-effort behavior.
+            _loadFailed = true;
         }
         return new MinerConfigDto();
     }
 
     private void Save(MinerConfigDto value)
     {
+        if (_loadFailed)
+            throw new IOException("Existing miner configuration could not be loaded; repair it and restart the agent.");
+        // Stage beside the target so a failed write cannot truncate the last good settings.
+        // Strict API updates publish the in-memory value only after this succeeds.
+        var temp = _path + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllText(_path, JsonSerializer.Serialize(value, JsonOptions));
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var stream = new FileStream(temp, options))
+            {
+                JsonSerializer.Serialize(stream, value, JsonOptions);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temp, _path, overwrite: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        finally
         {
+            try { File.Delete(temp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 }

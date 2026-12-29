@@ -70,6 +70,7 @@ public sealed class ResourceUsageReader : IDisposable
     private long _lastIdle, _lastKernel, _lastUser;
     private long _lastMinerCpuTicks;
     private bool _cpuPrimed;
+    private readonly LinuxCpuSampler _linuxCpu = new(MinerProcessNames);
 
     private IntPtr _pdhQuery;
     private IntPtr _gpuEngineCounter;
@@ -92,6 +93,7 @@ public sealed class ResourceUsageReader : IDisposable
 
     private (bool Usable, double Total, double Miner, double Other) ReadCpu()
     {
+        if (OperatingSystem.IsLinux()) return _linuxCpu.Read();
         if (!OperatingSystem.IsWindows() || !GetSystemTimes(out var idle, out var kernel, out var user))
             return (false, 0, 0, 0);
 
