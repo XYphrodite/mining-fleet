@@ -50,6 +50,15 @@ jobs:
           done
           cat "$RUNNER_TEMP/agent-smoke.log"
           exit 1
+      - name: Check token configuration command
+        run: |
+          cd "$RUNNER_TEMP/mining-fleet-agent"
+          cp appsettings.json appsettings.before.json
+          printf 'test-token\n' | ./mining-fleet-agent set-token
+          python3 -c 'import json,os,stat; a=json.load(open("appsettings.before.json")); b=json.load(open("appsettings.json")); assert b["Agent"].pop("Token") == "test-token"; a["Agent"].pop("Token"); assert a == b; assert stat.S_IMODE(os.stat("appsettings.json").st_mode) == 0o600'
+          if printf '\n' | ./mining-fleet-agent set-token; then exit 1; fi
+          python3 -c 'import json; assert json.load(open("appsettings.json"))["Agent"]["Token"] == "test-token"'
+          mv appsettings.before.json appsettings.json
       - name: Pack agent
         run: tar -czf "$RUNNER_TEMP/mining-fleet-agent-linux-x64.tar.gz" -C "$RUNNER_TEMP/mining-fleet-agent" .
       - uses: actions/upload-artifact@v4
