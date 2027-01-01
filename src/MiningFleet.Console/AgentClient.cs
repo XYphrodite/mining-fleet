@@ -68,6 +68,16 @@ public sealed class AgentClient : IDisposable
     public Task<CommandResultDto?> StopAsync(CancellationToken ct) => PostAsync("miner/stop", ct);
     public Task<CommandResultDto?> RestartAsync(CancellationToken ct) => PostAsync("miner/restart", ct);
 
+    public async Task<CommandResultDto?> ApplyHugePagesAsync(CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "miner/huge-pages");
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            return CommandResultDto.Failure("Update this agent before configuring Huge Pages.");
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CommandResultDto>(JsonOptions, ct);
+    }
+
     public Task<CommandResultDto?> GpuStartAsync(CancellationToken ct) => PostAsync("gpu/start", ct);
     public Task<CommandResultDto?> GpuStopAsync(CancellationToken ct) => PostAsync("gpu/stop", ct);
     public Task<CommandResultDto?> GpuRestartAsync(CancellationToken ct) => PostAsync("gpu/restart", ct);

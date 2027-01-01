@@ -20,6 +20,7 @@ public static class Cli
           start          start mining
           stop           stop mining
           restart        restart mining
+          huge-pages     enable and persist Linux Huge Pages (one explicit node)
           economics      cost, income and profit summary
           pool           pool and wallet balance
           update         download and install a newer mining-fleet
@@ -90,6 +91,16 @@ public static class Cli
     {
         var command = args[0].ToLowerInvariant().TrimStart('-');
         var names = args.Skip(1).ToArray();
+
+        if (command == "huge-pages")
+        {
+            if (names.Length != 1 || names[0].StartsWith('-'))
+            {
+                AnsiConsole.WriteLine("Usage: mining-fleet huge-pages <node>");
+                return 1;
+            }
+            return await ControlAsync(config, fleet, names, (c, t) => c.ApplyHugePagesAsync(t), ct);
+        }
 
         switch (command)
         {

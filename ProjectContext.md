@@ -302,6 +302,7 @@ All routes live under `/api/v1` and require the `X-Fleet-Token` header.
 | `POST` | `/miner/start` | Start XMRig with the stored config |
 | `POST` | `/miner/stop` | Stop **all** XMRig processes on the node |
 | `POST` | `/miner/restart` | Stop, settle, start |
+| `POST` | `/miner/huge-pages` | Apply and persist the fixed Linux Huge Pages profile via the opt-in helper; no miner restart |
 | `GET` | `/hardware` | Sensors, components, power estimate, sensor notice |
 | `GET` / `PUT` | `/config` | Read or patch the stored miner config |
 | `POST` | `/install` | Install or update XMRig into a target directory |
@@ -803,6 +804,10 @@ mining-fleet/
 
 ### Implemented, Not Yet Verified Live ⏳
 
+- [ ] `mining-fleet huge-pages <node>` reserves and persists 1280 Linux Huge Pages for a named node.
+  The user service needs a one-time installation of the root-owned, no-arguments helper and its
+  restricted `sudo` rule. The command never restarts a miner.
+
 - [ ] **Peer-to-peer `fleet.json` synchronization across agents and consoles (2026-11-13).**
       Agents now expose `/api/v1/fleet-config/meta`, `/api/v1/fleet-config` (`GET`/`PUT`), and
       optional `NodeSnapshotDto.FleetConfig` metadata in `/api/v1/status`, backed by
@@ -1130,7 +1135,7 @@ mining-fleet/
 ## Document Information
 
 **Document Version**: v1.2
-**Last Updated**: 2026-11-13
+**Last Updated**: 2027-01-01
 **Product Version**: 1.17.31
 **Status**: Active
 **Repository**: `c:\Repos\xmrig-fleet` (local folder; branch `master`), published at

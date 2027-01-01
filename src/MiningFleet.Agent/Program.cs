@@ -163,6 +163,8 @@ api.MapGet("/miner", (MinerService miner, CancellationToken ct) => miner.GetStat
 api.MapPost("/miner/start", (MinerService miner, CancellationToken ct) => miner.StartAsync(ct));
 api.MapPost("/miner/stop", (MinerService miner, CancellationToken ct) => miner.StopAsync(ct));
 api.MapPost("/miner/restart", (MinerService miner, CancellationToken ct) => miner.RestartAsync(ct));
+api.MapPost("/miner/huge-pages", (IOptions<AgentOptions> opts) =>
+    LinuxHugePages.ApplyAsync(Sanitize(opts.Value.Token)));
 
 api.MapGet("/hardware", (HardwareService hw, CancellationToken ct) => hw.ReadAsync(ct));
 api.MapGet("/usage", (ResourceMonitorService resources) => resources.Current);
