@@ -31,13 +31,16 @@ public sealed class HardwareService : IDisposable
             return _readWindows(ct);
 
         ct.ThrowIfCancellationRequested();
+        var (cpu, gpus) = OperatingSystem.IsLinux() ? LinuxTemperatureReader.Read() : (null, []);
         return Task.FromResult(new HardwareDto
         {
             CpuName = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
             LogicalCores = Environment.ProcessorCount,
+            CpuTemperatureC = cpu,
+            Gpus = gpus,
             EstimatedPowerWatts = _config.Current.PowerFallbackWatts,
             PowerIsMeasured = false,
-            SensorNotice = "Hardware sensors are not available through this agent on Linux.",
+            SensorNotice = cpu is null && gpus.Count == 0 ? "No supported temperature sensors were found." : null,
         });
     }
 

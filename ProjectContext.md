@@ -804,6 +804,7 @@ mining-fleet/
 
 ### Implemented, Not Yet Verified Live ⏳
 
+- [ ] Linux CPU and AMD GPU temperatures come from `/sys/class/hwmon`; the dashboard uses the existing `Temp` column.
 - [ ] `mining-fleet huge-pages <node>` reserves and persists 1280 Linux Huge Pages for a named node.
   The user service needs a one-time installation of the root-owned, no-arguments helper and its
   restricted `sudo` rule. The command never restarts a miner.
